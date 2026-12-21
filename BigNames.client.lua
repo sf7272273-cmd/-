@@ -18,6 +18,12 @@ local Config = {
 	PrevKey = Enum.KeyCode.Z,       -- اللاعب السابق
 	AutoSpectateOnDeath = false,    -- يفتح المشاهدة تلقائياً لما تموت
 	SkipDeadPlayers = true,         -- التالي/السابق يتخطى الميتين
+
+	-- ESP (يشتغل بس وقت ما شريط المشاهدة مفتوح)
+	ESPEnabled = true,                            -- مفعّل من البداية؟
+	ESPColor = Color3.fromRGB(88, 101, 242),      -- لون باقي اللاعبين
+	ESPTargetColor = Color3.fromRGB(255, 200, 0), -- لون اللي تشاهده
+	ESPMaxDistance = 1000,                        -- أبعد مسافة يظهر فيها
 }
 
 local Theme = {
@@ -187,6 +193,99 @@ Players.PlayerRemoving:Connect(function(p)
 end)
 
 ------------------------------------------------------------
+-- ESP
+------------------------------------------------------------
+local espEnabled = Config.ESPEnabled
+local espActive = false -- يصير true وقت ما الشريط مفتوح
+local espObjects = {}
+
+local function clearEsp(p)
+	local d = espObjects[p]
+	if not d then return end
+	d.highlight:Destroy()
+	d.billboard:Destroy()
+	espObjects[p] = nil
+end
+
+local function clearAllEsp()
+	for p in pairs(espObjects) do clearEsp(p) end
+end
+
+local function createEsp(p, char)
+	local head = char:FindFirstChild("Head")
+	if not head then return nil end
+
+	local highlight = create("Highlight", {
+		OutlineColor = Color3.new(1, 1, 1),
+		FillTransparency = 0.6,
+		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+		Adornee = char,
+		Parent = char,
+	})
+
+	local billboard = create("BillboardGui", {
+		Size = UDim2.fromOffset(160, 34),
+		StudsOffset = Vector3.new(0, 2.6, 0),
+		AlwaysOnTop = true,
+		LightInfluence = 0,
+		Adornee = head,
+		Parent = head,
+	})
+
+	local label = create("TextLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		RichText = true,
+		FontFace = Fonts.Bold,
+		TextSize = 14,
+		TextStrokeTransparency = 0.4,
+		Parent = billboard,
+	})
+
+	local d = { character = char, highlight = highlight, billboard = billboard, label = label }
+	espObjects[p] = d
+	return d
+end
+
+local function updateEsp()
+	if not (espActive and espEnabled) then
+		if next(espObjects) then clearAllEsp() end
+		return
+	end
+
+	local camera = workspace.CurrentCamera
+	local camPos = camera and camera.CFrame.Position or Vector3.zero
+
+	for _, p in ipairs(Players:GetPlayers()) do
+		local char = p.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local dist = root and (camPos - root.Position).Magnitude or math.huge
+
+		if p == player or leaving[p] or not root or not isAlive(p) or dist > Config.ESPMaxDistance then
+			clearEsp(p)
+			continue
+		end
+
+		local d = espObjects[p]
+		if not d or d.character ~= char or not d.highlight.Parent then
+			clearEsp(p)
+			d = createEsp(p, char)
+			if not d then continue end
+		end
+
+		local isTarget = p == target
+		local color = isTarget and Config.ESPTargetColor or Config.ESPColor
+		d.highlight.FillColor = color
+		d.highlight.OutlineTransparency = isTarget and 0 or 0.5
+		d.label.TextColor3 = color
+		d.label.Text = string.format('%s  <font color="#DDDDDD">[%d m]</font>', p.DisplayName, math.floor(dist))
+	end
+end
+
+Players.PlayerRemoving:Connect(clearEsp)
+RunService.RenderStepped:Connect(updateEsp)
+
+------------------------------------------------------------
 -- الواجهة
 ------------------------------------------------------------
 local gui = create("ScreenGui", {
@@ -249,8 +348,8 @@ local nameLabel = create("TextLabel", {
 	TextXAlignment = Enum.TextXAlignment.Right,
 	TextTruncate = Enum.TextTruncate.AtEnd,
 	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(80, 10),
-	Size = UDim2.new(1, -152, 0, 22),
+	Position = UDim2.fromOffset(152, 10),
+	Size = UDim2.new(1, -224, 0, 22),
 	Parent = bar,
 })
 
@@ -260,16 +359,16 @@ local userLabel = create("TextLabel", {
 	TextColor3 = Theme.SubText,
 	TextXAlignment = Enum.TextXAlignment.Right,
 	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(80, 31),
-	Size = UDim2.new(1, -152, 0, 16),
+	Position = UDim2.fromOffset(152, 31),
+	Size = UDim2.new(1, -224, 0, 16),
 	Parent = bar,
 })
 
 local healthBg = create("Frame", {
 	BackgroundColor3 = Theme.Item,
 	BorderSizePixel = 0,
-	Position = UDim2.fromOffset(80, 51),
-	Size = UDim2.new(1, -152, 0, 6),
+	Position = UDim2.fromOffset(152, 51),
+	Size = UDim2.new(1, -224, 0, 6),
 	Parent = bar,
 }, { corner(3) })
 
@@ -291,6 +390,28 @@ local counter = create("TextLabel", {
 	Size = UDim2.fromOffset(58, 30),
 	Parent = bar,
 }, { corner(8) })
+
+-- زر ESP
+local espBtn = create("TextButton", {
+	FontFace = Fonts.Bold,
+	TextSize = 14,
+	TextColor3 = Color3.new(1, 1, 1),
+	AutoButtonColor = false,
+	Position = UDim2.fromOffset(76, 14),
+	Size = UDim2.fromOffset(66, 30),
+	Parent = bar,
+}, { corner(8) })
+
+local function renderEspBtn()
+	espBtn.Text = espEnabled and "ESP ✓" or "ESP ✕"
+	tween(espBtn, { BackgroundColor3 = espEnabled and Theme.Accent or Theme.Item }, 0.15)
+end
+renderEspBtn()
+
+espBtn.MouseButton1Click:Connect(function()
+	espEnabled = not espEnabled
+	renderEspBtn()
+end)
 
 -- === السطر الثاني: البحث وقائمة اللاعبين ===
 local listBtn = create("TextButton", {
@@ -535,6 +656,7 @@ local barOpen = false
 local function openBar(open)
 	if barOpen == open then return end
 	barOpen = open
+	espActive = open
 	if open then
 		openBtn.Visible = false
 		bar.Visible = true
@@ -608,4 +730,3 @@ if Config.AutoSpectateOnDeath then
 		hookCharacter(char)
 	end)
 end
-
