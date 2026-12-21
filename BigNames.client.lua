@@ -1,178 +1,199 @@
-﻿﻿--[[
-	أسماء كبيرة وواضحة (Big Readable Names)
-	--------------------------------------
-	يكبّر أسماء اللاعبين ويخليها بخط عريض وخلفية غامقة عشان تنقرا بسهولة.
-	- ما تبين من ورا الجدران (الجدار يغطي الاسم مثل الطبيعي).
-	- تبين على نفس مسافة روبلوكس العادية (100 ستد) بس أوضح.
-	- زر N يشغّل/يطفي، وفي الجوال زر "Aa" على الشاشة.
-
-	التشغيل: الصقه في Delta / Krnl واضغط Execute،
-	أو في Studio حطه LocalScript داخل StarterPlayer > StarterPlayerScripts
-]]
-
--- رقم النسخة: غيّره كل ما تسوي تحديث (1.0 ثم 1.1 ثم 1.2 ...)
-local VERSION = "1.1"
-print("[BigNames] loading v" .. VERSION)
-
-local ENV = (getgenv and getgenv()) or _G
-if ENV.BigNamesStop then pcall(ENV.BigNamesStop) end
-
+﻿﻿-- ESP + قائمة تحكم | LocalScript في StarterPlayerScripts
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
-while not player do task.wait() player = Players.LocalPlayer end
-local playerGui = player:WaitForChild("PlayerGui")
 
-------------------------------------------------------------------
--- الإعدادات
-------------------------------------------------------------------
-local TOGGLE_KEY = Enum.KeyCode.N
-local NAME_DISTANCE = 100   -- نفس مسافة روبلوكس العادية
-local NAME_WIDTH = 260      -- عرض الاسم بالبكسل (كبّره لو تبي خط أكبر)
-local NAME_HEIGHT = 50
-local SHOW_USERNAME = true  -- يكتب @اسم_المستخدم تحت الاسم الظاهر
+-- ===== الإعدادات =====
+local Settings = {
+	Enabled = false,
+	ShowNames = true,
+	ShowDistance = true,
+	TeamOnly = true, -- يظهر زملاء الفريق فقط
+	Color = Color3.fromRGB(0, 170, 255),
+	ToggleKey = Enum.KeyCode.RightShift, -- زر إخفاء/إظهار القائمة
+}
 
-------------------------------------------------------------------
--- ننتظر شوي بعد التشغيل عشان اللعبة تكون جاهزة
-task.wait(1)
+local espObjects = {} -- [Player] = {highlight, billboard, label, character}
 
--- الواجهة في PlayerGui العادي: وضع BillboardGui داخل CoreGui أو gethui() يطيّح بعض الـ executors
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "BigNames"
-screenGui.ResetOnSpawn = false
-screenGui.DisplayOrder = 998
-screenGui.Parent = playerGui
-
-local connections = {}
-local function track(c) table.insert(connections, c) return c end
-
-local enabled = true
-local tags = {} -- [Player] = BillboardGui
-
-local function makeText(parent, size, pos, textSize)
-	local t = Instance.new("TextLabel")
-	t.BackgroundTransparency = 1
-	t.Size = size
-	t.Position = pos
-	t.Font = Enum.Font.GothamBlack
-	t.TextScaled = true
-	t.TextColor3 = Color3.new(1, 1, 1)
-	t.TextStrokeTransparency = 0       -- إطار أسود حول الحروف
-	t.TextStrokeColor3 = Color3.new(0, 0, 0)
-	t.Parent = parent
-	local limit = Instance.new("UITextSizeConstraint")
-	limit.MaxTextSize = textSize
-	limit.Parent = t
-	return t
-end
-
-local function removeTag(plr)
-	if tags[plr] then
-		tags[plr]:Destroy()
-		tags[plr] = nil
+-- ===== دوال ESP =====
+local function clearEsp(target)
+	local data = espObjects[target]
+	if data then
+		if data.highlight then data.highlight:Destroy() end
+		if data.billboard then data.billboard:Destroy() end
+		espObjects[target] = nil
 	end
 end
 
-local function addTag(plr, character)
-	removeTag(plr)
-	local head = character:WaitForChild("Head", 10)
+local function shouldShow(target)
+	if not Settings.Enabled or target == player then return false end
+	if Settings.TeamOnly then
+		return player.Team ~= nil and target.Team == player.Team
+	end
+	return true
+end
+
+local function createEsp(target, character)
+	local head = character:FindFirstChild("Head")
 	if not head then return end
 
-	local bb = Instance.new("BillboardGui")
-	bb.Name = "BigName_" .. plr.Name
-	bb.Adornee = head
-	bb.Size = UDim2.fromOffset(NAME_WIDTH, NAME_HEIGHT)
-	bb.StudsOffset = Vector3.new(0, 2.5, 0)
-	bb.AlwaysOnTop = false        -- الجدران تغطي الاسم
-	bb.MaxDistance = NAME_DISTANCE
-	bb.LightInfluence = 0
-	bb.Enabled = enabled
+	local highlight = Instance.new("Highlight")
+	highlight.FillColor = Settings.Color
+	highlight.OutlineColor = Color3.new(1, 1, 1)
+	highlight.FillTransparency = 0.6
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Adornee = character
+	highlight.Parent = character
 
-	local bg = Instance.new("Frame")
-	bg.Size = UDim2.fromScale(1, 1)
-	bg.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
-	bg.BackgroundTransparency = 0.35
-	bg.Parent = bb
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 10)
-	corner.Parent = bg
+	local billboard = Instance.new("BillboardGui")
+	billboard.Size = UDim2.fromOffset(200, 40)
+	billboard.StudsOffset = Vector3.new(0, 2.5, 0)
+	billboard.AlwaysOnTop = true
+	billboard.Adornee = head
+	billboard.Parent = head
 
-	if SHOW_USERNAME then
-		makeText(bg, UDim2.fromScale(1, 0.65), UDim2.fromScale(0, 0), 32).Text = plr.DisplayName
-		local u = makeText(bg, UDim2.fromScale(1, 0.35), UDim2.fromScale(0, 0.65), 18)
-		u.Text = "@" .. plr.Name
-		u.TextColor3 = Color3.fromRGB(200, 200, 200)
-	else
-		makeText(bg, UDim2.fromScale(1, 1), UDim2.fromScale(0, 0), 36).Text = plr.DisplayName
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Settings.Color
+	label.TextStrokeTransparency = 0
+	label.Font = Enum.Font.GothamBold
+	label.TextScaled = true
+	label.Parent = billboard
+
+	espObjects[target] = {
+		highlight = highlight, billboard = billboard,
+		label = label, character = character,
+	}
+end
+
+local function updateEsp()
+	local myChar = player.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+
+	for _, target in ipairs(Players:GetPlayers()) do
+		local character = target.Character
+		if shouldShow(target) and character then
+			local data = espObjects[target]
+			if not data or data.character ~= character or not data.highlight.Parent then
+				clearEsp(target)
+				createEsp(target, character)
+				data = espObjects[target]
+			end
+			if data then
+				data.highlight.FillColor = Settings.Color
+				data.label.TextColor3 = Settings.Color
+
+				local text = Settings.ShowNames and target.DisplayName or ""
+				local root = character:FindFirstChild("HumanoidRootPart")
+				if Settings.ShowDistance and myRoot and root then
+					local dist = math.floor((myRoot.Position - root.Position).Magnitude)
+					text = text .. " [" .. dist .. "m]"
+				end
+				data.label.Text = text
+				data.billboard.Enabled = text ~= ""
+			end
+		else
+			clearEsp(target)
+		end
 	end
-
-	-- مباشرة في PlayerGui: الـ BillboardGui داخل ScreenGui ما يظهر
-	bb.ResetOnSpawn = false
-	bb.Parent = playerGui
-	tags[plr] = bb
 end
 
--- أي خطأ في لاعب واحد ما يوقف السكربت كله
-local function safeAddTag(plr, char)
-	task.spawn(function()
-		local ok, err = pcall(addTag, plr, char)
-		if not ok then warn("[BigNames] " .. plr.Name .. ": " .. tostring(err)) end
+Players.PlayerRemoving:Connect(clearEsp)
+
+-- ===== القائمة =====
+local gui = Instance.new("ScreenGui")
+gui.Name = "ESPMenu"
+gui.ResetOnSpawn = false
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(220, 260)
+frame.Position = UDim2.fromOffset(30, 150)
+frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+frame.Active = true
+frame.Draggable = true -- تقدر تسحب القائمة
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 36)
+title.BackgroundTransparency = 1
+title.Text = "ESP Menu"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 18
+title.Parent = frame
+
+local list = Instance.new("Frame")
+list.Size = UDim2.new(1, -20, 1, -46)
+list.Position = UDim2.fromOffset(10, 40)
+list.BackgroundTransparency = 1
+list.Parent = frame
+local layout = Instance.new("UIListLayout", list)
+layout.Padding = UDim.new(0, 6)
+
+local function makeToggle(text, key)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 34)
+	btn.Font = Enum.Font.Gotham
+	btn.TextSize = 15
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Parent = list
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+	local function refresh()
+		local on = Settings[key]
+		btn.Text = text .. ": " .. (on and "ON" or "OFF")
+		btn.BackgroundColor3 = on and Color3.fromRGB(40, 150, 80) or Color3.fromRGB(60, 60, 70)
+	end
+	btn.MouseButton1Click:Connect(function()
+		Settings[key] = not Settings[key]
+		refresh()
+		updateEsp()
 	end)
+	refresh()
 end
 
-local function setupPlayer(plr)
-	if plr == player then return end
-	if plr.Character then safeAddTag(plr, plr.Character) end
-	track(plr.CharacterAdded:Connect(function(char) safeAddTag(plr, char) end))
-	track(plr.CharacterRemoving:Connect(function() removeTag(plr) end))
-end
+makeToggle("ESP", "Enabled")
+makeToggle("الأسماء", "ShowNames")
+makeToggle("المسافة", "ShowDistance")
+makeToggle("الفريق فقط", "TeamOnly")
 
-for _, plr in ipairs(Players:GetPlayers()) do setupPlayer(plr) end
-track(Players.PlayerAdded:Connect(setupPlayer))
-track(Players.PlayerRemoving:Connect(removeTag))
-
-------------------------------------------------------------------
--- التشغيل/الإيقاف
-------------------------------------------------------------------
-local btn = Instance.new("TextButton")
-btn.AnchorPoint = Vector2.new(1, 0.5)
-btn.Position = UDim2.new(1, -10, 0.5, 0)
-btn.Size = UDim2.fromOffset(48, 48)
-btn.BackgroundColor3 = Color3.fromRGB(30, 140, 60)
-btn.Text = "Aa"
-btn.TextSize = 22
-btn.Font = Enum.Font.GothamBlack
-btn.TextColor3 = Color3.new(1, 1, 1)
-btn.Parent = screenGui
-local bc = Instance.new("UICorner")
-bc.CornerRadius = UDim.new(0, 24)
-bc.Parent = btn
-
-local function setEnabled(v)
-	enabled = v
-	for _, bb in pairs(tags) do bb.Enabled = v end
-	btn.BackgroundColor3 = v and Color3.fromRGB(30, 140, 60) or Color3.fromRGB(150, 40, 40)
-end
-
-track(btn.MouseButton1Click:Connect(function() setEnabled(not enabled) end))
-track(UserInputService.InputBegan:Connect(function(input, gp)
-	if not gp and input.KeyCode == TOGGLE_KEY then setEnabled(not enabled) end
-end))
-
--- إشعار في زاوية الشاشة يوضح رقم النسخة
-pcall(function()
-	game:GetService("StarterGui"):SetCore("SendNotification", {
-		Title = "BigNames",
-		Text = "ON - v" .. VERSION,
-		Duration = 4,
-	})
+-- زر تغيير اللون
+local colors = {
+	Color3.fromRGB(0, 170, 255), Color3.fromRGB(255, 60, 60),
+	Color3.fromRGB(60, 255, 100), Color3.fromRGB(255, 200, 0),
+}
+local colorIndex = 1
+local colorBtn = Instance.new("TextButton")
+colorBtn.Size = UDim2.new(1, 0, 0, 34)
+colorBtn.Text = "تغيير اللون"
+colorBtn.Font = Enum.Font.Gotham
+colorBtn.TextSize = 15
+colorBtn.TextColor3 = Color3.new(0, 0, 0)
+colorBtn.BackgroundColor3 = Settings.Color
+colorBtn.Parent = list
+Instance.new("UICorner", colorBtn).CornerRadius = UDim.new(0, 6)
+colorBtn.MouseButton1Click:Connect(function()
+	colorIndex = colorIndex % #colors + 1
+	Settings.Color = colors[colorIndex]
+	colorBtn.BackgroundColor3 = Settings.Color
+	updateEsp()
 end)
-print("[BigNames] ready, players: " .. (#Players:GetPlayers() - 1))
 
-ENV.BigNamesStop = function()
-	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
-	for _, bb in pairs(tags) do pcall(function() bb:Destroy() end) end
-	screenGui:Destroy()
-	ENV.BigNamesStop = nil
-end
+-- زر إخفاء/إظهار القائمة
+UserInputService.InputBegan:Connect(function(input, processed)
+	if not processed and input.KeyCode == Settings.ToggleKey then
+		frame.Visible = not frame.Visible
+	end
+end)
+
+-- ===== التحديث =====
+task.spawn(function()
+	while true do
+		updateEsp()
+		task.wait(0.2)
+	end
+end)
