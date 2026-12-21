@@ -1,6 +1,7 @@
 --[[
-	نظام المشاهدة (Spectate) v2 — للعبتك في Roblox Studio
+	ESP Menu v2 — للعبتك في Roblox Studio
 	المكان: StarterPlayer > StarterPlayerScripts > LocalScript
+	الاستخدام: رؤية زملاء الفريق / أداة أدمن أو مشاهدة (Spectator)
 ]]
 
 local Players = game:GetService("Players")
@@ -11,50 +12,78 @@ local TweenService = game:GetService("TweenService")
 local player = Players.LocalPlayer
 
 ------------------------------------------------------------
+-- من يقدر يستخدم القائمة (عشان اللاعبين العاديين ما يشوفون غيرهم من خلف الجدران)
+------------------------------------------------------------
+local Admins = {
+	-- حط الـ UserId حقك وحق الأدمن هنا، مثال:
+	-- 12345678,
+}
+
+local function isAdmin(p)
+	if RunService:IsStudio() then return true end -- داخل Studio تشتغل دائماً للتجربة
+	if game.CreatorType == Enum.CreatorType.User and p.UserId == game.CreatorId then return true end
+	return table.find(Admins, p.UserId) ~= nil
+end
+
+if not isAdmin(player) then
+	warn(("[ESP Menu] القائمة مخفية: حط UserId حقك (%d) في جدول Admins"):format(player.UserId))
+	return
+end
+
+------------------------------------------------------------
 -- الإعدادات
 ------------------------------------------------------------
-local Config = {
-	NextKey = Enum.KeyCode.X,       -- اللاعب التالي
-	PrevKey = Enum.KeyCode.Z,       -- اللاعب السابق
-	AutoSpectateOnDeath = false,    -- يفتح المشاهدة تلقائياً لما تموت
-	SkipDeadPlayers = true,         -- التالي/السابق يتخطى الميتين
-
-	-- ESP (يشتغل بس وقت ما شريط المشاهدة مفتوح)
-	ESPEnabled = true,                            -- مفعّل من البداية؟
-	ESPColor = Color3.fromRGB(88, 101, 242),      -- لون باقي اللاعبين
-	ESPTargetColor = Color3.fromRGB(255, 200, 0), -- لون اللي تشاهده
-	ESPMaxDistance = 1000,                        -- أبعد مسافة يظهر فيها
+local Settings = {
+	Enabled = false,
+	Highlight = true,
+	Names = true,
+	Distance = true,
+	Health = true,
+	Tracers = false,
+	TracersFromCenter = false, -- الخطوط تطلع من وسط الشاشة بدل أسفلها
+	Boxes = false,
+	TeamOnly = false,
+	UseTeamColor = false,
+	MaxDistance = 500,
+	FillTransparency = 0.6,
+	Color = Color3.fromRGB(88, 101, 242),
+	ToggleKey = Enum.KeyCode.RightShift,
 }
 
 local Theme = {
 	Bg = Color3.fromRGB(16, 16, 22),
 	Panel = Color3.fromRGB(24, 24, 32),
 	Item = Color3.fromRGB(32, 32, 42),
-	ItemHover = Color3.fromRGB(42, 42, 56),
+	ItemHover = Color3.fromRGB(40, 40, 52),
 	Stroke = Color3.fromRGB(50, 50, 64),
 	Accent = Color3.fromRGB(88, 101, 242),
-	Danger = Color3.fromRGB(170, 50, 50),
 	Text = Color3.fromRGB(235, 235, 245),
 	SubText = Color3.fromRGB(150, 150, 168),
-	Error = Color3.fromRGB(235, 90, 90),
+	Off = Color3.fromRGB(64, 64, 80),
 }
 
+-- Builder Sans: الخط الرسمي الحالي لواجهات روبلوكس (بديل Gotham)
 local Fonts = {
 	Regular = Font.fromName("BuilderSans", Enum.FontWeight.Regular),
 	Medium = Font.fromName("BuilderSans", Enum.FontWeight.Medium),
 	Bold = Font.fromName("BuilderSans", Enum.FontWeight.Bold),
 }
 
-local BAR_W, BAR_H = 480, 150
+local Palette = {
+	Color3.fromRGB(88, 101, 242), -- بنفسجي
+	Color3.fromRGB(0, 170, 255),  -- أزرق
+	Color3.fromRGB(70, 220, 110), -- أخضر
+	Color3.fromRGB(255, 200, 0),  -- أصفر
+	Color3.fromRGB(255, 120, 40), -- برتقالي
+	Color3.fromRGB(235, 60, 60),  -- أحمر
+	Color3.fromRGB(255, 255, 255),-- أبيض
+}
 
 ------------------------------------------------------------
--- أدوات
+-- أدوات مساعدة
 ------------------------------------------------------------
-local function tween(obj, props, t, style)
-	local info = TweenInfo.new(t or 0.18, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-	local tw = TweenService:Create(obj, info, props)
-	tw:Play()
-	return tw
+local function tween(obj, props, t)
+	TweenService:Create(obj, TweenInfo.new(t or 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
 end
 
 local function create(className, props, children)
@@ -74,157 +103,78 @@ local function corner(r)
 	return create("UICorner", { CornerRadius = UDim.new(0, r or 8) })
 end
 
-local function stroke(color)
+local function stroke(color, thickness)
 	return create("UIStroke", {
 		Color = color or Theme.Stroke,
-		Thickness = 1,
+		Thickness = thickness or 1,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 	})
 end
 
-local function hover(btn, base)
-	btn.MouseEnter:Connect(function()
-		tween(btn, { BackgroundColor3 = base:Lerp(Color3.new(1, 1, 1), 0.1) }, 0.12)
-	end)
-	btn.MouseLeave:Connect(function()
-		tween(btn, { BackgroundColor3 = base }, 0.12)
-	end)
-end
-
--- صور اللاعبين (مع كاش)
-local thumbCache = {}
-local function setThumbnail(imageLabel, userId)
-	if thumbCache[userId] then
-		imageLabel.Image = thumbCache[userId]
-		return
-	end
-	task.spawn(function()
-		local ok, url = pcall(function()
-			return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
-		end)
-		if ok and url then
-			thumbCache[userId] = url
-			if imageLabel.Parent then imageLabel.Image = url end
-		end
-	end)
+local orderCounter = 0
+local function nextOrder()
+	orderCounter += 1
+	return orderCounter
 end
 
 ------------------------------------------------------------
--- منطق المشاهدة
+-- الواجهة الأساسية
 ------------------------------------------------------------
-local target = nil
-local onChanged -- تربطها الواجهة
+local gui = create("ScreenGui", {
+	Name = "ESPMenu",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Parent = player:WaitForChild("PlayerGui"),
+})
 
-local function getHumanoid(p)
-	local char = p and p.Character
-	return char and char:FindFirstChildOfClass("Humanoid")
-end
-
-local function isAlive(p)
-	local hum = getHumanoid(p)
-	return hum ~= nil and hum.Health > 0
-end
-
-local leaving = {} -- لاعبين قاعدين يطلعون من السيرفر
-
-local function getOthers()
-	local list = {}
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= player and not leaving[p] then table.insert(list, p) end
-	end
-	table.sort(list, function(a, b) return a.DisplayName:lower() < b.DisplayName:lower() end)
-	return list
-end
-
-local function matches(p, text)
-	if text == "" then return true end
-	return string.find(p.Name:lower(), text, 1, true) ~= nil
-		or string.find(p.DisplayName:lower(), text, 1, true) ~= nil
-end
-
-local function findPlayer(text)
-	text = (text or ""):lower()
-	if text == "" then return nil end
-	for _, p in ipairs(getOthers()) do
-		if p.Name:lower() == text or p.DisplayName:lower() == text then return p end
-	end
-	for _, p in ipairs(getOthers()) do
-		if matches(p, text) then return p end
-	end
-	return nil
-end
-
-local function setTarget(p)
-	target = p
-	local camera = workspace.CurrentCamera
-	local hum = getHumanoid(p or player)
-	if camera and hum then
-		camera.CameraSubject = hum
-	end
-	if onChanged then onChanged() end
-end
-
-local function cycle(dir)
-	local others = getOthers()
-	if #others == 0 then
-		setTarget(nil)
-		return false
-	end
-	local idx = table.find(others, target) or (dir == 1 and 0 or #others + 1)
-	for _ = 1, #others do
-		idx = (idx - 1 + dir) % #others + 1
-		local p = others[idx]
-		if not Config.SkipDeadPlayers or isAlive(p) then
-			setTarget(p)
-			return true
-		end
-	end
-	setTarget(others[idx]) -- الكل ميت، نشاهد أي واحد
-	return true
-end
-
-Players.PlayerRemoving:Connect(function(p)
-	leaving[p] = true
-	if p == target then
-		-- ننتقل للاعب اللي بعده، أو نرجع لك لو ما فيه أحد
-		if not cycle(1) then setTarget(nil) end
-	end
-	task.delay(1, function() leaving[p] = nil end)
-end)
+local tracerLayer = create("Frame", {
+	Name = "Tracers",
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	Parent = gui,
+})
 
 ------------------------------------------------------------
--- ESP
+-- نظام ESP
 ------------------------------------------------------------
-local espEnabled = Config.ESPEnabled
-local espActive = false -- يصير true وقت ما الشريط مفتوح
 local espObjects = {}
 
-local function clearEsp(p)
-	local d = espObjects[p]
+local function getColor(target)
+	if Settings.UseTeamColor and target.Team then
+		return target.TeamColor.Color
+	end
+	return Settings.Color
+end
+
+local function clearEsp(target)
+	local d = espObjects[target]
 	if not d then return end
-	d.highlight:Destroy()
-	d.billboard:Destroy()
-	espObjects[p] = nil
+	for _, obj in ipairs({ d.highlight, d.billboard, d.tracer, d.box }) do
+		if obj then obj:Destroy() end
+	end
+	espObjects[target] = nil
 end
 
-local function clearAllEsp()
-	for p in pairs(espObjects) do clearEsp(p) end
+local function clearAll()
+	for target in pairs(espObjects) do
+		clearEsp(target)
+	end
 end
 
-local function createEsp(p, char)
-	local head = char:FindFirstChild("Head")
+local function createEsp(target, character)
+	local head = character:FindFirstChild("Head")
 	if not head then return nil end
 
 	local highlight = create("Highlight", {
 		OutlineColor = Color3.new(1, 1, 1),
-		FillTransparency = 0.6,
 		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
-		Adornee = char,
-		Parent = char,
+		Adornee = character,
+		Parent = character,
 	})
 
 	local billboard = create("BillboardGui", {
-		Size = UDim2.fromOffset(160, 34),
+		Size = UDim2.fromOffset(160, 46),
 		StudsOffset = Vector3.new(0, 2.6, 0),
 		AlwaysOnTop = true,
 		LightInfluence = 0,
@@ -232,501 +182,769 @@ local function createEsp(p, char)
 		Parent = head,
 	})
 
-	local label = create("TextLabel", {
-		Size = UDim2.fromScale(1, 1),
+	local nameLabel = create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 18),
 		BackgroundTransparency = 1,
-		RichText = true,
 		FontFace = Fonts.Bold,
-		TextSize = 14,
+		TextSize = 15,
 		TextStrokeTransparency = 0.4,
 		Parent = billboard,
 	})
 
-	local d = { character = char, highlight = highlight, billboard = billboard, label = label }
-	espObjects[p] = d
+	local infoLabel = create("TextLabel", {
+		Position = UDim2.fromOffset(0, 18),
+		Size = UDim2.new(1, 0, 0, 16),
+		BackgroundTransparency = 1,
+		FontFace = Fonts.Medium,
+		TextSize = 13,
+		TextColor3 = Theme.Text,
+		TextStrokeTransparency = 0.4,
+		Parent = billboard,
+	})
+
+	local healthBg = create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 38),
+		Size = UDim2.fromOffset(70, 5),
+		BackgroundColor3 = Color3.fromRGB(20, 20, 20),
+		BorderSizePixel = 0,
+		Parent = billboard,
+	}, { corner(3) })
+
+	local healthFill = create("Frame", {
+		Size = UDim2.fromScale(1, 1),
+		BorderSizePixel = 0,
+		Parent = healthBg,
+	}, { corner(3) })
+
+	local tracer = create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BorderSizePixel = 0,
+		Visible = false,
+		Parent = tracerLayer,
+	})
+
+	local boxStroke = create("UIStroke", {
+		Thickness = 1.5,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	})
+	local box = create("Frame", {
+		BackgroundTransparency = 1,
+		Visible = false,
+		Parent = tracerLayer,
+	}, { boxStroke })
+
+	local d = {
+		box = box,
+		boxStroke = boxStroke,
+		character = character,
+		highlight = highlight,
+		billboard = billboard,
+		nameLabel = nameLabel,
+		infoLabel = infoLabel,
+		healthBg = healthBg,
+		healthFill = healthFill,
+		tracer = tracer,
+	}
+	espObjects[target] = d
 	return d
 end
 
+local visibleCount = 0
+
 local function updateEsp()
-	if not (espActive and espEnabled) then
-		if next(espObjects) then clearAllEsp() end
-		return
-	end
-
 	local camera = workspace.CurrentCamera
-	local camPos = camera and camera.CFrame.Position or Vector3.zero
+	if not camera then return end
 
-	for _, p in ipairs(Players:GetPlayers()) do
-		local char = p.Character
-		local root = char and char:FindFirstChild("HumanoidRootPart")
+	local camPos = camera.CFrame.Position
+	local viewport = camera.ViewportSize
+	local origin = Settings.TracersFromCenter
+		and Vector2.new(viewport.X / 2, viewport.Y / 2)
+		or Vector2.new(viewport.X / 2, viewport.Y - 4)
+	visibleCount = 0
+
+	for _, target in ipairs(Players:GetPlayers()) do
+		local character = target.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 		local dist = root and (camPos - root.Position).Magnitude or math.huge
 
-		if p == player or leaving[p] or not root or not isAlive(p) or dist > Config.ESPMaxDistance then
-			clearEsp(p)
+		local show = Settings.Enabled
+			and target ~= player
+			and root ~= nil
+			and humanoid ~= nil
+			and humanoid.Health > 0
+			and dist <= Settings.MaxDistance
+			and (not Settings.TeamOnly or (player.Team ~= nil and target.Team == player.Team))
+
+		if not show then
+			clearEsp(target)
 			continue
 		end
 
-		local d = espObjects[p]
-		if not d or d.character ~= char or not d.highlight.Parent then
-			clearEsp(p)
-			d = createEsp(p, char)
+		local d = espObjects[target]
+		if not d or d.character ~= character or not d.highlight.Parent then
+			clearEsp(target)
+			d = createEsp(target, character)
 			if not d then continue end
 		end
 
-		local isTarget = p == target
-		local color = isTarget and Config.ESPTargetColor or Config.ESPColor
+		visibleCount += 1
+		local color = getColor(target)
+
+		-- التحديد
+		d.highlight.Enabled = Settings.Highlight
 		d.highlight.FillColor = color
-		d.highlight.OutlineTransparency = isTarget and 0 or 0.5
-		d.label.TextColor3 = color
-		d.label.Text = string.format('%s  <font color="#DDDDDD">[%d m]</font>', p.DisplayName, math.floor(dist))
+		d.highlight.FillTransparency = Settings.FillTransparency
+
+		-- الاسم والمسافة
+		d.nameLabel.Visible = Settings.Names
+		d.nameLabel.Text = target.DisplayName
+		d.nameLabel.TextColor3 = color
+		d.infoLabel.Visible = Settings.Distance
+		d.infoLabel.Text = string.format("%d m", math.floor(dist))
+
+		-- الصحة
+		local hp = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+		d.healthBg.Visible = Settings.Health
+		d.healthFill.Size = UDim2.fromScale(hp, 1)
+		d.healthFill.BackgroundColor3 = Color3.fromRGB(230, 60, 60):Lerp(Color3.fromRGB(70, 220, 110), hp)
+		d.billboard.Enabled = Settings.Names or Settings.Distance or Settings.Health
+
+		-- الصندوق (Box): من فوق الراس لتحت الرجلين
+		local head = character:FindFirstChild("Head")
+		local topWorld = (head and head.Position or root.Position) + Vector3.new(0, 1, 0)
+		local topPos, topOn = camera:WorldToViewportPoint(topWorld)
+		local botPos, botOn = camera:WorldToViewportPoint(root.Position - Vector3.new(0, 3, 0))
+		if Settings.Boxes and topOn and botOn then
+			local h = math.abs(botPos.Y - topPos.Y)
+			local w = h * 0.6
+			local cx = (topPos.X + botPos.X) / 2
+			d.box.Visible = true
+			d.box.Position = UDim2.fromOffset(cx - w / 2, math.min(topPos.Y, botPos.Y))
+			d.box.Size = UDim2.fromOffset(w, h)
+			d.boxStroke.Color = color
+		else
+			d.box.Visible = false
+		end
+
+		-- الخطوط (Tracers)
+		local screenPos, onScreen = camera:WorldToViewportPoint(root.Position)
+		if Settings.Tracers and onScreen then
+			local to = Vector2.new(screenPos.X, screenPos.Y)
+			local delta = to - origin
+			d.tracer.Visible = true
+			d.tracer.BackgroundColor3 = color
+			d.tracer.Position = UDim2.fromOffset((origin.X + to.X) / 2, (origin.Y + to.Y) / 2)
+			d.tracer.Size = UDim2.fromOffset(delta.Magnitude, 1.5)
+			d.tracer.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+		else
+			d.tracer.Visible = false
+		end
 	end
 end
 
 Players.PlayerRemoving:Connect(clearEsp)
-RunService.RenderStepped:Connect(updateEsp)
 
 ------------------------------------------------------------
--- الواجهة
+-- النافذة
 ------------------------------------------------------------
-local gui = create("ScreenGui", {
-	Name = "SpectateGui",
-	ResetOnSpawn = false,
-	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-	Parent = player:WaitForChild("PlayerGui"),
-})
+local WIN_W, WIN_H, HEADER_H = 320, 430, 48
 
-local SHOWN_POS = UDim2.new(0.5, 0, 1, -20)
-local HIDDEN_POS = UDim2.new(0.5, 0, 1, BAR_H + 40)
-
--- زر الفتح
-local openBtn = create("TextButton", {
-	Text = "👁  مشاهدة",
-	FontFace = Fonts.Bold,
-	TextSize = 16,
-	TextColor3 = Color3.new(1, 1, 1),
-	BackgroundColor3 = Theme.Accent,
-	AutoButtonColor = false,
-	AnchorPoint = Vector2.new(0.5, 1),
-	Position = SHOWN_POS,
-	Size = UDim2.fromOffset(130, 42),
-	Parent = gui,
-}, { corner(10) })
-hover(openBtn, Theme.Accent)
-
--- الشريط الرئيسي
-local bar = create("Frame", {
-	AnchorPoint = Vector2.new(0.5, 1),
-	Position = HIDDEN_POS,
-	Size = UDim2.fromOffset(BAR_W, BAR_H),
+local main = create("Frame", {
+	Name = "Main",
+	Size = UDim2.fromOffset(WIN_W, WIN_H),
+	Position = UDim2.fromOffset(20, 80),
 	BackgroundColor3 = Theme.Bg,
-	Visible = false,
+	ClipsDescendants = true,
 	Parent = gui,
-}, { corner(14), stroke() })
+}, { corner(12), stroke(Theme.Stroke, 1) })
 
--- يحرّر الماوس (Shift Lock / منظور أول) وقت فتح الشريط
+-- زر Modal مخفي: يحرّر الماوس من القفل (Shift Lock / منظور أول) طول ما القائمة ظاهرة
 create("TextButton", {
+	Name = "MouseUnlock",
 	Text = "",
 	Modal = true,
 	BackgroundTransparency = 1,
 	Size = UDim2.fromOffset(0, 0),
-	Parent = bar,
+	Parent = main,
 })
 
--- === السطر الأول: معلومات اللاعب ===
-local avatar = create("ImageLabel", {
-	BackgroundColor3 = Theme.Item,
-	Position = UDim2.new(1, -62, 0, 10),
-	Size = UDim2.fromOffset(50, 50),
-	Image = "",
-	Parent = bar,
-}, { corner(25), stroke(Theme.Accent) })
+-- الرأس
+local header = create("Frame", {
+	Size = UDim2.new(1, 0, 0, HEADER_H),
+	BackgroundColor3 = Theme.Panel,
+	BorderSizePixel = 0,
+	Parent = main,
+}, { corner(12) })
 
-local nameLabel = create("TextLabel", {
+create("Frame", { -- يغطي الزوايا السفلية للرأس
+	Size = UDim2.new(1, 0, 0, 12),
+	Position = UDim2.new(0, 0, 1, -12),
+	BackgroundColor3 = Theme.Panel,
+	BorderSizePixel = 0,
+	Parent = header,
+})
+
+create("Frame", { -- خط الـ Accent تحت الرأس
+	Size = UDim2.new(1, 0, 0, 2),
+	Position = UDim2.new(0, 0, 1, -2),
+	BackgroundColor3 = Theme.Accent,
+	BorderSizePixel = 0,
+	Parent = header,
+}, {
+	create("UIGradient", {
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.5, 0),
+			NumberSequenceKeypoint.new(1, 1),
+		}),
+	}),
+})
+
+create("TextLabel", {
+	Text = "ESP Menu",
 	FontFace = Fonts.Bold,
-	TextSize = 18,
+	TextSize = 19,
 	TextColor3 = Theme.Text,
 	TextXAlignment = Enum.TextXAlignment.Right,
-	TextTruncate = Enum.TextTruncate.AtEnd,
 	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(152, 10),
-	Size = UDim2.new(1, -224, 0, 22),
-	Parent = bar,
+	Size = UDim2.new(1, -66, 0, 22),
+	Position = UDim2.fromOffset(52, 6),
+	Parent = header,
 })
 
-local userLabel = create("TextLabel", {
+create("TextLabel", {
+	Text = "v3.0",
 	FontFace = Fonts.Regular,
-	TextSize = 13,
+	TextSize = 12,
 	TextColor3 = Theme.SubText,
 	TextXAlignment = Enum.TextXAlignment.Right,
 	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(152, 31),
-	Size = UDim2.new(1, -224, 0, 16),
-	Parent = bar,
+	Size = UDim2.new(1, -66, 0, 14),
+	Position = UDim2.fromOffset(52, 27),
+	Parent = header,
 })
 
-local healthBg = create("Frame", {
-	BackgroundColor3 = Theme.Item,
-	BorderSizePixel = 0,
-	Position = UDim2.fromOffset(152, 51),
-	Size = UDim2.new(1, -224, 0, 6),
-	Parent = bar,
-}, { corner(3) })
-
-local healthFill = create("Frame", {
-	AnchorPoint = Vector2.new(1, 0), -- يتعبّى من اليمين
-	Position = UDim2.fromScale(1, 0),
-	Size = UDim2.fromScale(1, 1),
-	BorderSizePixel = 0,
-	BackgroundColor3 = Color3.fromRGB(70, 220, 110),
-	Parent = healthBg,
-}, { corner(3) })
-
-local counter = create("TextLabel", {
+local minimizeBtn = create("TextButton", {
+	Text = "–",
 	FontFace = Fonts.Bold,
-	TextSize = 15,
-	TextColor3 = Theme.Accent,
+	TextSize = 20,
+	TextColor3 = Theme.SubText,
+	BackgroundColor3 = Theme.Item,
+	AutoButtonColor = false,
+	Size = UDim2.fromOffset(30, 30),
+	Position = UDim2.fromOffset(12, 9),
+	Parent = header,
+}, { corner(8) })
+
+-- شريط التبويبات
+local tabBar = create("Frame", {
+	Size = UDim2.new(1, -24, 0, 34),
+	Position = UDim2.fromOffset(12, HEADER_H + 10),
 	BackgroundColor3 = Theme.Panel,
-	Position = UDim2.fromOffset(12, 14),
-	Size = UDim2.fromOffset(58, 30),
-	Parent = bar,
-}, { corner(8) })
-
--- زر ESP
-local espBtn = create("TextButton", {
-	FontFace = Fonts.Bold,
-	TextSize = 14,
-	TextColor3 = Color3.new(1, 1, 1),
-	AutoButtonColor = false,
-	Position = UDim2.fromOffset(76, 14),
-	Size = UDim2.fromOffset(66, 30),
-	Parent = bar,
-}, { corner(8) })
-
-local function renderEspBtn()
-	espBtn.Text = espEnabled and "ESP ✓" or "ESP ✕"
-	tween(espBtn, { BackgroundColor3 = espEnabled and Theme.Accent or Theme.Item }, 0.15)
-end
-renderEspBtn()
-
-espBtn.MouseButton1Click:Connect(function()
-	espEnabled = not espEnabled
-	renderEspBtn()
-end)
-
--- === السطر الثاني: البحث وقائمة اللاعبين ===
-local listBtn = create("TextButton", {
-	Text = "اللاعبين ▲",
-	FontFace = Fonts.Bold,
-	TextSize = 14,
-	TextColor3 = Theme.Text,
-	BackgroundColor3 = Theme.Item,
-	AutoButtonColor = false,
-	Position = UDim2.fromOffset(12, 70),
-	Size = UDim2.fromOffset(100, 32),
-	Parent = bar,
-}, { corner(8) })
-hover(listBtn, Theme.Item)
-
-local nameBox = create("TextBox", {
-	Text = "",
-	PlaceholderText = "🔍  ابحث عن لاعب...",
-	ClearTextOnFocus = false,
-	FontFace = Fonts.Medium,
-	TextSize = 15,
-	TextColor3 = Theme.Text,
-	PlaceholderColor3 = Theme.SubText,
-	TextXAlignment = Enum.TextXAlignment.Right,
-	BackgroundColor3 = Theme.Item,
-	Position = UDim2.fromOffset(118, 70),
-	Size = UDim2.new(1, -130, 0, 32),
-	Parent = bar,
+	Parent = main,
 }, {
 	corner(8),
-	stroke(),
-	create("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }),
+	create("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 4),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}),
+	create("UIPadding", {
+		PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 3),
+		PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3),
+	}),
 })
 
--- === السطر الثالث: التحكم ===
-local function makeButton(text, color, x, w)
-	local base = color or Theme.Item
-	local btn = create("TextButton", {
-		Text = text,
-		FontFace = Fonts.Bold,
-		TextSize = 14,
-		TextColor3 = Theme.Text,
-		BackgroundColor3 = base,
-		AutoButtonColor = false,
-		Position = UDim2.fromOffset(x, 108),
-		Size = UDim2.fromOffset(w, 32),
-		Parent = bar,
-	}, { corner(8) })
-	hover(btn, base)
-	return btn
-end
-
-local keyName = function(k) return k.Name end
-local prevBtn = makeButton("◀  السابق (" .. keyName(Config.PrevKey) .. ")", nil, 12, 146)
-local stopBtn = makeButton("✕  إيقاف", Theme.Danger, 167, 146)
-local nextBtn = makeButton("التالي (" .. keyName(Config.NextKey) .. ")  ▶", nil, 322, 146)
-
--- === قائمة اللاعبين (فوق الشريط) ===
-local LIST_MAX_H = 230
-
-local listPanel = create("Frame", {
-	AnchorPoint = Vector2.new(0, 1),
-	Position = UDim2.new(0, 0, 0, -8),
-	Size = UDim2.new(1, 0, 0, 0),
-	BackgroundColor3 = Theme.Bg,
-	ClipsDescendants = true,
-	Visible = false,
-	Parent = bar,
-}, { corner(12), stroke() })
-
-local listScroll = create("ScrollingFrame", {
-	Position = UDim2.fromOffset(6, 6),
-	Size = UDim2.new(1, -12, 1, -12),
+local pages = create("Frame", {
+	Size = UDim2.new(1, -24, 1, -(HEADER_H + 10 + 34 + 10 + 34)),
+	Position = UDim2.fromOffset(12, HEADER_H + 10 + 34 + 10),
 	BackgroundTransparency = 1,
-	BorderSizePixel = 0,
-	ScrollBarThickness = 3,
-	ScrollBarImageColor3 = Theme.Accent,
-	CanvasSize = UDim2.new(),
-	AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	Parent = listPanel,
-}, {
-	create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }),
-	create("UIPadding", { PaddingRight = UDim.new(0, 4) }),
+	Parent = main,
 })
 
-local emptyLabel = create("TextLabel", {
-	Text = "ما فيه لاعبين",
-	FontFace = Fonts.Medium,
-	TextSize = 14,
+local footer = create("TextLabel", {
+	Text = "",
+	FontFace = Fonts.Regular,
+	TextSize = 12,
 	TextColor3 = Theme.SubText,
 	BackgroundTransparency = 1,
-	Size = UDim2.new(1, 0, 0, 40),
-	Visible = false,
-	Parent = listScroll,
+	Size = UDim2.new(1, -24, 0, 26),
+	Position = UDim2.new(0, 12, 1, -30),
+	Parent = main,
 })
 
-local listOpen = false
-local rows = {}
+------------------------------------------------------------
+-- مكونات القائمة
+------------------------------------------------------------
+local tabs = {}
+local toggleRenderers = {} -- عشان الزر السريع يحدّث مفتاح القائمة
 
-local function rebuildList()
-	for _, r in ipairs(rows) do r:Destroy() end
-	table.clear(rows)
+local function selectTab(tab)
+	for _, t in ipairs(tabs) do
+		local on = t == tab
+		t.page.Visible = on
+		tween(t.btn, {
+			BackgroundColor3 = on and Theme.Accent or Theme.Panel,
+			TextColor3 = on and Color3.new(1, 1, 1) or Theme.SubText,
+		})
+	end
+end
 
-	local text = nameBox.Text:lower()
-	local count = 0
-	for i, p in ipairs(getOthers()) do
-		if matches(p, text) then
-			count += 1
-			local selected = p == target
-			local base = selected and Theme.Accent or Theme.Item
-			local row = create("TextButton", {
-				Text = "",
-				AutoButtonColor = false,
-				BackgroundColor3 = base,
-				Size = UDim2.new(1, 0, 0, 42),
-				LayoutOrder = i,
-				Parent = listScroll,
-			}, { corner(8) })
-			hover(row, base)
+local function addTab(title, count)
+	local page = create("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = Theme.Accent,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Visible = false,
+		Parent = pages,
+	}, {
+		create("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }),
+		create("UIPadding", { PaddingRight = UDim.new(0, 6) }),
+	})
 
-			local img = create("ImageLabel", {
-				BackgroundColor3 = Theme.Panel,
-				Position = UDim2.new(1, -40, 0.5, -16),
-				Size = UDim2.fromOffset(32, 32),
-				Parent = row,
-			}, { corner(16) })
-			setThumbnail(img, p.UserId)
+	local btn = create("TextButton", {
+		Text = title,
+		FontFace = Fonts.Medium,
+		TextSize = 15,
+		TextColor3 = Theme.SubText,
+		BackgroundColor3 = Theme.Panel,
+		AutoButtonColor = false,
+		Size = UDim2.new(1 / count, -4, 1, 0),
+		LayoutOrder = nextOrder(),
+		Parent = tabBar,
+	}, { corner(6) })
 
-			create("TextLabel", {
-				Text = p.DisplayName .. "  <font color=\"#9696A8\">@" .. p.Name .. "</font>",
-				RichText = true,
-				FontFace = Fonts.Medium,
-				TextSize = 15,
-				TextColor3 = Theme.Text,
-				TextXAlignment = Enum.TextXAlignment.Right,
-				TextTruncate = Enum.TextTruncate.AtEnd,
-				BackgroundTransparency = 1,
-				Position = UDim2.fromOffset(60, 0),
-				Size = UDim2.new(1, -108, 1, 0),
-				Parent = row,
-			})
+	local tab = { btn = btn, page = page }
+	table.insert(tabs, tab)
+	btn.MouseButton1Click:Connect(function() selectTab(tab) end)
+	return page
+end
 
-			-- نقطة: أخضر = عايش، رمادي = ميت
-			create("Frame", {
-				Position = UDim2.new(0, 14, 0.5, -5),
-				Size = UDim2.fromOffset(10, 10),
-				BackgroundColor3 = isAlive(p) and Color3.fromRGB(70, 220, 110) or Theme.SubText,
-				Parent = row,
-			}, { corner(5) })
+local function hoverEffect(obj)
+	obj.MouseEnter:Connect(function() tween(obj, { BackgroundColor3 = Theme.ItemHover }, 0.12) end)
+	obj.MouseLeave:Connect(function() tween(obj, { BackgroundColor3 = Theme.Item }, 0.12) end)
+end
 
-			row.MouseButton1Click:Connect(function()
-				setTarget(p)
-			end)
-			table.insert(rows, row)
+local function makeSection(page, text)
+	create("TextLabel", {
+		Text = text,
+		FontFace = Fonts.Bold,
+		TextSize = 13,
+		TextColor3 = Theme.Accent,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, 0, 0, 22),
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	})
+end
+
+local function makeToggle(page, text, key, onChange)
+	local row = create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.new(1, 0, 0, 40),
+		BackgroundColor3 = Theme.Item,
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, { corner(8) })
+	hoverEffect(row)
+
+	create("TextLabel", {
+		Text = text,
+		FontFace = Fonts.Medium,
+		TextSize = 15,
+		TextColor3 = Theme.Text,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -72, 1, 0),
+		Position = UDim2.fromOffset(60, 0),
+		Parent = row,
+	})
+
+	local switch = create("Frame", {
+		Size = UDim2.fromOffset(40, 22),
+		Position = UDim2.new(0, 12, 0.5, -11),
+		BackgroundColor3 = Theme.Off,
+		Parent = row,
+	}, { corner(11) })
+
+	local knob = create("Frame", {
+		Size = UDim2.fromOffset(16, 16),
+		Position = UDim2.fromOffset(3, 3),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		Parent = switch,
+	}, { corner(8) })
+
+	local function render(instant)
+		local on = Settings[key]
+		local t = instant and 0 or 0.18
+		tween(switch, { BackgroundColor3 = on and Theme.Accent or Theme.Off }, t)
+		tween(knob, { Position = on and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3) }, t)
+	end
+
+	row.MouseButton1Click:Connect(function()
+		Settings[key] = not Settings[key]
+		render()
+		if onChange then onChange(Settings[key]) end
+	end)
+	toggleRenderers[key] = render
+	render(true)
+end
+
+local function makeSlider(page, text, key, min, max, step, fmt)
+	local row = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 58),
+		BackgroundColor3 = Theme.Item,
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, { corner(8) })
+
+	create("TextLabel", {
+		Text = text,
+		FontFace = Fonts.Medium,
+		TextSize = 15,
+		TextColor3 = Theme.Text,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -90, 0, 26),
+		Position = UDim2.fromOffset(78, 5),
+		Parent = row,
+	})
+
+	local valueLabel = create("TextLabel", {
+		FontFace = Fonts.Bold,
+		TextSize = 14,
+		TextColor3 = Theme.Accent,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromOffset(64, 26),
+		Position = UDim2.fromOffset(12, 5),
+		Parent = row,
+	})
+
+	local bar = create("TextButton", {
+		Text = "",
+		AutoButtonColor = false,
+		Size = UDim2.new(1, -24, 0, 6),
+		Position = UDim2.fromOffset(12, 40),
+		BackgroundColor3 = Theme.Off,
+		Parent = row,
+	}, { corner(3) })
+
+	local fill = create("Frame", {
+		BackgroundColor3 = Theme.Accent,
+		BorderSizePixel = 0,
+		Parent = bar,
+	}, { corner(3) })
+
+	local knob = create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(14, 14),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		Parent = bar,
+	}, { corner(7) })
+
+	local function render()
+		local a = (Settings[key] - min) / (max - min)
+		fill.Size = UDim2.fromScale(a, 1)
+		knob.Position = UDim2.fromScale(a, 0.5)
+		valueLabel.Text = string.format(fmt or "%d", Settings[key])
+	end
+
+	local function setFromX(x)
+		local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+		local v = min + a * (max - min)
+		Settings[key] = math.clamp(math.floor(v / step + 0.5) * step, min, max)
+		render()
+	end
+
+	local dragging = false
+	bar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			setFromX(input.Position.X)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.Touch) then
+			setFromX(input.Position.X)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+	render()
+end
+
+local function makeColorPicker(page, text, key, palette)
+	local row = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 74),
+		BackgroundColor3 = Theme.Item,
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, { corner(8) })
+
+	create("TextLabel", {
+		Text = text,
+		FontFace = Fonts.Medium,
+		TextSize = 15,
+		TextColor3 = Theme.Text,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -24, 0, 26),
+		Position = UDim2.fromOffset(12, 5),
+		Parent = row,
+	})
+
+	local holder = create("Frame", {
+		Size = UDim2.new(1, -24, 0, 28),
+		Position = UDim2.fromOffset(12, 36),
+		BackgroundTransparency = 1,
+		Parent = row,
+	}, {
+		create("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			HorizontalAlignment = Enum.HorizontalAlignment.Center,
+			Padding = UDim.new(0, 8),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}),
+	})
+
+	local swatches = {}
+	local function refresh()
+		for _, s in ipairs(swatches) do
+			local selected = s.color == Settings[key]
+			tween(s.stroke, { Thickness = selected and 2.5 or 0 }, 0.12)
 		end
 	end
 
-	emptyLabel.Visible = count == 0
-	if listOpen then
-		local h = math.min(math.max(count, 1) * 46 + 12, LIST_MAX_H)
-		tween(listPanel, { Size = UDim2.new(1, 0, 0, h) }, 0.2)
-	end
-end
-
-local function setListOpen(open)
-	listOpen = open
-	listBtn.Text = open and "اللاعبين ▼" or "اللاعبين ▲"
-	if open then
-		listPanel.Visible = true
-		rebuildList()
-	else
-		local tw = tween(listPanel, { Size = UDim2.new(1, 0, 0, 0) }, 0.18)
-		tw.Completed:Once(function()
-			if not listOpen then listPanel.Visible = false end
+	for i, color in ipairs(palette) do
+		local strokeObj = stroke(Color3.new(1, 1, 1), 0)
+		local sw = create("TextButton", {
+			Text = "",
+			AutoButtonColor = false,
+			Size = UDim2.fromOffset(28, 28),
+			BackgroundColor3 = color,
+			LayoutOrder = i,
+			Parent = holder,
+		}, { corner(14), strokeObj })
+		table.insert(swatches, { color = color, stroke = strokeObj })
+		sw.MouseButton1Click:Connect(function()
+			Settings[key] = color
+			refresh()
 		end)
 	end
+	refresh()
 end
 
-------------------------------------------------------------
--- تحديث المعلومات
-------------------------------------------------------------
-local errorUntil = 0
+local waitingForKey = false
+local function makeKeybind(page, text, key)
+	local row = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 40),
+		BackgroundColor3 = Theme.Item,
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, { corner(8) })
 
-local function showError(msg)
-	nameLabel.Text = msg
-	nameLabel.TextColor3 = Theme.Error
-	userLabel.Text = ""
-	errorUntil = os.clock() + 2
-	task.delay(2, function()
-		if os.clock() >= errorUntil and onChanged then onChanged() end
+	create("TextLabel", {
+		Text = text,
+		FontFace = Fonts.Medium,
+		TextSize = 15,
+		TextColor3 = Theme.Text,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		BackgroundTransparency = 1,
+		Size = UDim2.new(1, -130, 1, 0),
+		Position = UDim2.fromOffset(118, 0),
+		Parent = row,
+	})
+
+	local btn = create("TextButton", {
+		Text = Settings[key].Name,
+		FontFace = Fonts.Bold,
+		TextSize = 13,
+		TextColor3 = Theme.Text,
+		BackgroundColor3 = Theme.Panel,
+		AutoButtonColor = false,
+		Size = UDim2.fromOffset(100, 26),
+		Position = UDim2.new(0, 10, 0.5, -13),
+		Parent = row,
+	}, { corner(6), stroke(Theme.Stroke, 1) })
+
+	btn.MouseButton1Click:Connect(function()
+		waitingForKey = true
+		btn.Text = "..."
+		btn.TextColor3 = Theme.Accent
+	end)
+
+	UserInputService.InputBegan:Connect(function(input)
+		if waitingForKey and input.UserInputType == Enum.UserInputType.Keyboard then
+			Settings[key] = input.KeyCode
+			btn.Text = input.KeyCode.Name
+			btn.TextColor3 = Theme.Text
+			task.defer(function() waitingForKey = false end)
+		end
 	end)
 end
 
-onChanged = function()
-	local others = getOthers()
-	local idx = target and table.find(others, target)
-	counter.Text = (idx or 0) .. "/" .. #others
+------------------------------------------------------------
+-- بناء الصفحات
+------------------------------------------------------------
+local visualsPage = addTab("المرئيات", 2)
+local settingsPage = addTab("الإعدادات", 2)
 
-	if target then
-		nameLabel.Text = target.DisplayName
-		nameLabel.TextColor3 = Theme.Text
-		userLabel.Text = "@" .. target.Name .. (target.Team and ("  •  " .. target.Team.Name) or "")
-		setThumbnail(avatar, target.UserId)
-		healthBg.Visible = true
-	else
-		nameLabel.Text = "ما تشاهد أحد"
-		nameLabel.TextColor3 = Theme.SubText
-		userLabel.Text = "اختر لاعب من القائمة أو اضغط التالي"
-		avatar.Image = ""
-		healthBg.Visible = false
-	end
-
-	if listOpen then rebuildList() end
-end
-
-RunService.RenderStepped:Connect(function()
-	if not target then return end
-
-	-- لو اللاعب مات ورجع، الكاميرا تتبع شخصيته الجديدة
-	local hum = getHumanoid(target)
-	local camera = workspace.CurrentCamera
-	if hum and camera and camera.CameraSubject ~= hum then
-		camera.CameraSubject = hum
-	end
-
-	-- شريط الصحة
-	if hum then
-		local hp = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-		healthFill.Size = UDim2.fromScale(hp, 1)
-		healthFill.BackgroundColor3 = Color3.fromRGB(230, 60, 60):Lerp(Color3.fromRGB(70, 220, 110), hp)
-	end
+makeSection(visualsPage, "عام")
+makeToggle(visualsPage, "تفعيل ESP", "Enabled", function(on)
+	if not on then clearAll() end
 end)
 
-Players.PlayerAdded:Connect(function() if onChanged then onChanged() end end)
-Players.PlayerRemoving:Connect(function() task.defer(function() if onChanged then onChanged() end end) end)
+makeSection(visualsPage, "العناصر")
+makeToggle(visualsPage, "تحديد الجسم", "Highlight")
+makeToggle(visualsPage, "الأسماء", "Names")
+makeToggle(visualsPage, "المسافة", "Distance")
+makeToggle(visualsPage, "شريط الصحة", "Health")
+makeToggle(visualsPage, "الصناديق (Box)", "Boxes")
+makeToggle(visualsPage, "الخطوط (Tracers)", "Tracers")
+makeToggle(visualsPage, "الخطوط من وسط الشاشة", "TracersFromCenter")
+
+makeSection(settingsPage, "الفلترة")
+makeToggle(settingsPage, "الفريق فقط", "TeamOnly")
+makeSlider(settingsPage, "أقصى مسافة", "MaxDistance", 50, 2000, 50, "%d m")
+
+makeSection(settingsPage, "المظهر")
+makeToggle(settingsPage, "استخدام لون الفريق", "UseTeamColor")
+makeColorPicker(settingsPage, "لون ESP", "Color", Palette)
+makeSlider(settingsPage, "شفافية التعبئة", "FillTransparency", 0, 1, 0.05, "%.2f")
+
+makeSection(settingsPage, "التحكم")
+makeKeybind(settingsPage, "زر إظهار القائمة", "ToggleKey")
+
+selectTab(tabs[1])
 
 ------------------------------------------------------------
--- فتح وإغلاق
+-- زر ESP السريع (تشغيل/إيقاف بدون ما تفتح القائمة)
 ------------------------------------------------------------
-local barOpen = false
+local quickBtn = create("TextButton", {
+	Name = "QuickESP",
+	Text = "",
+	AutoButtonColor = false,
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -16, 0, 120),
+	Size = UDim2.fromOffset(64, 64),
+	BackgroundColor3 = Theme.Item,
+	Parent = gui,
+}, { corner(32), stroke(Theme.Stroke, 2) })
 
-local function openBar(open)
-	if barOpen == open then return end
-	barOpen = open
-	espActive = open
-	if open then
-		openBtn.Visible = false
-		bar.Visible = true
-		tween(bar, { Position = SHOWN_POS }, 0.3, Enum.EasingStyle.Back)
-		if not target then cycle(1) end
-		onChanged()
-	else
-		setListOpen(false)
-		setTarget(nil)
-		local tw = tween(bar, { Position = HIDDEN_POS }, 0.22)
-		tw.Completed:Once(function()
-			if not barOpen then
-				bar.Visible = false
-				openBtn.Visible = true
+local quickTitle = create("TextLabel", {
+	Text = "ESP",
+	FontFace = Fonts.Bold,
+	TextSize = 18,
+	TextColor3 = Color3.new(1, 1, 1),
+	BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(0, 12),
+	Size = UDim2.new(1, 0, 0, 22),
+	Parent = quickBtn,
+})
+
+local quickState = create("TextLabel", {
+	FontFace = Fonts.Medium,
+	TextSize = 12,
+	TextColor3 = Theme.SubText,
+	BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(0, 34),
+	Size = UDim2.new(1, 0, 0, 16),
+	Parent = quickBtn,
+})
+
+local lastQuickState = nil
+local function renderQuick()
+	local on = Settings.Enabled
+	if on == lastQuickState then return end
+	lastQuickState = on
+	quickState.Text = on and "ON" or "OFF"
+	quickState.TextColor3 = on and Color3.new(1, 1, 1) or Theme.SubText
+	tween(quickBtn, { BackgroundColor3 = on and Theme.Accent or Theme.Item }, 0.2)
+end
+renderQuick()
+
+quickBtn.MouseButton1Click:Connect(function()
+	Settings.Enabled = not Settings.Enabled
+	if not Settings.Enabled then clearAll() end
+	if toggleRenderers.Enabled then toggleRenderers.Enabled() end
+	renderQuick()
+	-- نبضة صغيرة
+	quickBtn.Size = UDim2.fromOffset(58, 58)
+	tween(quickBtn, { Size = UDim2.fromOffset(64, 64) }, 0.25, Enum.EasingStyle.Back)
+end)
+
+------------------------------------------------------------
+-- السحب، التصغير، والإخفاء
+------------------------------------------------------------
+local draggingWin, dragStart, startPos = false, nil, nil
+
+header.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch then
+		draggingWin = true
+		dragStart = input.Position
+		startPos = main.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				draggingWin = false
 			end
 		end)
 	end
-end
-
-------------------------------------------------------------
--- ربط الأزرار
-------------------------------------------------------------
-local function searchByName()
-	local p = findPlayer(nameBox.Text)
-	if p then
-		setTarget(p)
-	else
-		showError("ما لقيت لاعب بهذا الاسم")
-	end
-end
-
-openBtn.MouseButton1Click:Connect(function() openBar(true) end)
-stopBtn.MouseButton1Click:Connect(function() openBar(false) end)
-prevBtn.MouseButton1Click:Connect(function() cycle(-1) end)
-nextBtn.MouseButton1Click:Connect(function() cycle(1) end)
-listBtn.MouseButton1Click:Connect(function() setListOpen(not listOpen) end)
-
-nameBox.FocusLost:Connect(function(enterPressed)
-	if enterPressed then searchByName() end
 end)
 
--- بحث مباشر: القائمة تتفلتر وأنت تكتب
-nameBox:GetPropertyChangedSignal("Text"):Connect(function()
-	if nameBox.Text ~= "" and not listOpen then
-		setListOpen(true)
-	elseif listOpen then
-		rebuildList()
+UserInputService.InputChanged:Connect(function(input)
+	if draggingWin and (input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch) then
+		local delta = input.Position - dragStart
+		main.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + delta.X,
+			startPos.Y.Scale, startPos.Y.Offset + delta.Y
+		)
 	end
+end)
+
+local minimized = false
+minimizeBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	minimizeBtn.Text = minimized and "+" or "–"
+	tween(main, { Size = UDim2.fromOffset(WIN_W, minimized and HEADER_H or WIN_H) }, 0.25)
 end)
 
 UserInputService.InputBegan:Connect(function(input, processed)
-	if processed or not barOpen then return end
-	if input.KeyCode == Config.NextKey then
-		cycle(1)
-	elseif input.KeyCode == Config.PrevKey then
-		cycle(-1)
+	if processed or waitingForKey then return end
+	if input.KeyCode == Settings.ToggleKey then
+		main.Visible = not main.Visible
 	end
 end)
 
--- مشاهدة تلقائية عند الموت
-if Config.AutoSpectateOnDeath then
-	local function hookCharacter(char)
-		local hum = char:WaitForChild("Humanoid")
-		hum.Died:Connect(function()
-			openBar(true)
-		end)
+------------------------------------------------------------
+-- حلقة التحديث
+------------------------------------------------------------
+RunService.RenderStepped:Connect(function()
+	updateEsp()
+	renderQuick()
+	footer.Text = string.format("ظاهرين: %d  •  إخفاء: %s", visibleCount, Settings.ToggleKey.Name)
+end)
+
+-- احتياط: لو سكربت ثاني في لعبتك يقفل الماوس كل فريم، نفكّه بعده طول ما القائمة ظاهرة
+RunService:BindToRenderStep("ESPMenuMouse", Enum.RenderPriority.Camera.Value + 1, function()
+	if main.Visible then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
 	end
-	if player.Character then task.spawn(hookCharacter, player.Character) end
-	player.CharacterAdded:Connect(function(char)
-		openBar(false) -- لما ترجع تنقفل المشاهدة
-		hookCharacter(char)
-	end)
-end
+end)
