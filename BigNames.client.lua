@@ -12,6 +12,24 @@ local TweenService = game:GetService("TweenService")
 local player = Players.LocalPlayer
 
 ------------------------------------------------------------
+-- من يقدر يستخدم القائمة (عشان اللاعبين العاديين ما يشوفونها)
+------------------------------------------------------------
+local Admins = {
+	-- حط الـ UserId حقك وحق الأدمن هنا، مثال:
+	-- 12345678,
+}
+
+local function isAdmin(p)
+	if RunService:IsStudio() then return true end -- داخل Studio تشتغل دائماً للتجربة
+	if game.CreatorType == Enum.CreatorType.User and p.UserId == game.CreatorId then return true end
+	return table.find(Admins, p.UserId) ~= nil
+end
+
+if not isAdmin(player) then
+	return
+end
+
+------------------------------------------------------------
 -- الإعدادات
 ------------------------------------------------------------
 local Settings = {
@@ -292,7 +310,86 @@ local function updateEsp()
 	end
 end
 
-Players.PlayerRemoving:Connect(clearEsp)
+------------------------------------------------------------
+-- نظام المشاهدة (Spectate)
+------------------------------------------------------------
+local Spectate = { target = nil }
+local onSpectateChanged -- تربطها الواجهة لاحقاً
+
+local function getOthers()
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then table.insert(list, p) end
+	end
+	return list
+end
+
+local function findPlayer(text)
+	text = string.lower(text or "")
+	if text == "" then return nil end
+	-- تطابق كامل أولاً
+	for _, p in ipairs(getOthers()) do
+		if string.lower(p.Name) == text or string.lower(p.DisplayName) == text then
+			return p
+		end
+	end
+	-- بعدين جزء من الاسم
+	for _, p in ipairs(getOthers()) do
+		if string.find(string.lower(p.Name), text, 1, true)
+			or string.find(string.lower(p.DisplayName), text, 1, true) then
+			return p
+		end
+	end
+	return nil
+end
+
+local function getHumanoid(p)
+	local char = p and p.Character
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function startSpectate(p)
+	Spectate.target = p
+	local camera = workspace.CurrentCamera
+	local hum = getHumanoid(p or player)
+	if camera and hum then
+		camera.CameraSubject = hum
+	end
+	if onSpectateChanged then onSpectateChanged() end
+end
+
+local function cycleSpectate(dir)
+	local others = getOthers()
+	if #others == 0 then
+		startSpectate(nil)
+		return
+	end
+	local idx = table.find(others, Spectate.target)
+	if not idx then
+		idx = dir == 1 and 1 or #others
+	else
+		idx = (idx - 1 + dir) % #others + 1
+	end
+	startSpectate(others[idx])
+end
+
+local function updateSpectate()
+	local t = Spectate.target
+	if not t then return end
+	-- لو اللاعب مات ورجع، نتابع الشخصية الجديدة
+	local hum = getHumanoid(t)
+	local camera = workspace.CurrentCamera
+	if hum and camera and camera.CameraSubject ~= hum then
+		camera.CameraSubject = hum
+	end
+end
+
+Players.PlayerRemoving:Connect(function(p)
+	clearEsp(p)
+	if p == Spectate.target then
+		startSpectate(nil)
+	end
+end)
 
 ------------------------------------------------------------
 -- النافذة
@@ -302,11 +399,21 @@ local WIN_W, WIN_H, HEADER_H = 320, 430, 48
 local main = create("Frame", {
 	Name = "Main",
 	Size = UDim2.fromOffset(WIN_W, WIN_H),
-	Position = UDim2.fromOffset(40, 140),
+	Position = UDim2.fromOffset(20, 80),
 	BackgroundColor3 = Theme.Bg,
 	ClipsDescendants = true,
 	Parent = gui,
 }, { corner(12), stroke(Theme.Stroke, 1) })
+
+-- زر Modal مخفي: يحرّر الماوس من القفل (Shift Lock / منظور أول) طول ما القائمة ظاهرة
+create("TextButton", {
+	Name = "MouseUnlock",
+	Text = "",
+	Modal = true,
+	BackgroundTransparency = 1,
+	Size = UDim2.fromOffset(0, 0),
+	Parent = main,
+})
 
 -- الرأس
 local header = create("Frame", {
@@ -734,11 +841,121 @@ local function makeKeybind(page, text, key)
 	end)
 end
 
+local function makeInput(page, placeholder)
+	return create("TextBox", {
+		Text = "",
+		PlaceholderText = placeholder,
+		ClearTextOnFocus = false,
+		FontFace = Fonts.Medium,
+		TextSize = 15,
+		TextColor3 = Theme.Text,
+		PlaceholderColor3 = Theme.SubText,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		BackgroundColor3 = Theme.Item,
+		Size = UDim2.new(1, 0, 0, 40),
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, {
+		corner(8),
+		stroke(Theme.Stroke, 1),
+		create("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }),
+	})
+end
+
+local function makeInfo(page)
+	return create("TextLabel", {
+		Text = "",
+		FontFace = Fonts.Medium,
+		TextSize = 14,
+		TextColor3 = Theme.SubText,
+		TextWrapped = true,
+		BackgroundColor3 = Theme.Panel,
+		Size = UDim2.new(1, 0, 0, 36),
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, { corner(8) })
+end
+
+local function makeButtonRow(page, defs)
+	local row = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 38),
+		BackgroundTransparency = 1,
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, {
+		create("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}),
+	})
+
+	local n = #defs
+	for i, def in ipairs(defs) do
+		local base = def.color or Theme.Item
+		local btn = create("TextButton", {
+			Text = def.text,
+			FontFace = Fonts.Bold,
+			TextSize = 14,
+			TextColor3 = Theme.Text,
+			BackgroundColor3 = base,
+			AutoButtonColor = false,
+			Size = UDim2.new(1 / n, -(6 * (n - 1)) / n, 1, 0),
+			LayoutOrder = i,
+			Parent = row,
+		}, { corner(8) })
+		btn.MouseEnter:Connect(function() tween(btn, { BackgroundColor3 = base:Lerp(Color3.new(1, 1, 1), 0.1) }, 0.12) end)
+		btn.MouseLeave:Connect(function() tween(btn, { BackgroundColor3 = base }, 0.12) end)
+		btn.MouseButton1Click:Connect(def.callback)
+	end
+end
+
 ------------------------------------------------------------
 -- بناء الصفحات
 ------------------------------------------------------------
-local visualsPage = addTab("المرئيات", 2)
-local settingsPage = addTab("الإعدادات", 2)
+local visualsPage = addTab("المرئيات", 3)
+local spectatePage = addTab("المشاهدة", 3)
+local settingsPage = addTab("الإعدادات", 3)
+
+-- صفحة المشاهدة
+makeSection(spectatePage, "مشاهدة لاعب")
+local nameBox = makeInput(spectatePage, "اكتب اسم اللاعب...")
+local spectateStatus = makeInfo(spectatePage)
+
+local function spectateByName()
+	local p = findPlayer(nameBox.Text)
+	if p then
+		startSpectate(p)
+	else
+		spectateStatus.Text = "ما لقيت لاعب بهذا الاسم"
+		spectateStatus.TextColor3 = Color3.fromRGB(235, 90, 90)
+	end
+end
+
+makeButtonRow(spectatePage, {
+	{ text = "مشاهدة", color = Theme.Accent, callback = spectateByName },
+	{ text = "إيقاف", color = Color3.fromRGB(150, 45, 45), callback = function() startSpectate(nil) end },
+})
+makeButtonRow(spectatePage, {
+	{ text = "التالي", callback = function() cycleSpectate(1) end },
+	{ text = "السابق", callback = function() cycleSpectate(-1) end },
+})
+
+nameBox.FocusLost:Connect(function(enterPressed)
+	if enterPressed then spectateByName() end
+end)
+
+onSpectateChanged = function()
+	local t = Spectate.target
+	if t then
+		spectateStatus.Text = "تشاهد: " .. t.DisplayName .. " (@" .. t.Name .. ")"
+		spectateStatus.TextColor3 = Theme.Accent
+	else
+		spectateStatus.Text = "ما تشاهد أحد حالياً"
+		spectateStatus.TextColor3 = Theme.SubText
+	end
+end
+onSpectateChanged()
 
 makeSection(visualsPage, "عام")
 makeToggle(visualsPage, "تفعيل ESP", "Enabled", function(on)
@@ -815,5 +1032,14 @@ end)
 ------------------------------------------------------------
 RunService.RenderStepped:Connect(function()
 	updateEsp()
-	footer.Text = string.format("ظاهرين: %d  •  %s لإخفاء القائمة", visibleCount, Settings.ToggleKey.Name)
+	updateSpectate()
+	footer.Text = string.format("ظاهرين: %d  •  إخفاء: %s", visibleCount, Settings.ToggleKey.Name)
+end)
+
+-- احتياط: لو سكربت ثاني في لعبتك يقفل الماوس كل فريم، نفكّه بعده طول ما القائمة ظاهرة
+RunService:BindToRenderStep("ESPMenuMouse", Enum.RenderPriority.Camera.Value + 1, function()
+	if main.Visible then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+	end
 end)
