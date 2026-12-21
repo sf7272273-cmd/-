@@ -26,6 +26,7 @@ local function isAdmin(p)
 end
 
 if not isAdmin(player) then
+	warn(("[ESP Menu] القائمة مخفية: UserId حقك (%d) مو في جدول Admins"):format(player.UserId))
 	return
 end
 
