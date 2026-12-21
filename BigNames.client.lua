@@ -1,4 +1,4 @@
-﻿--[[
+﻿﻿--[[
 	أسماء كبيرة وواضحة (Big Readable Names)
 	--------------------------------------
 	يكبّر أسماء اللاعبين ويخليها بخط عريض وخلفية غامقة عشان تنقرا بسهولة.
@@ -11,7 +11,8 @@
 ]]
 
 -- رقم النسخة: غيّره كل ما تسوي تحديث (1.0 ثم 1.1 ثم 1.2 ...)
-local VERSION = "1.0"
+local VERSION = "1.1"
+print("[BigNames] loading v" .. VERSION)
 
 local ENV = (getgenv and getgenv()) or _G
 if ENV.BigNamesStop then pcall(ENV.BigNamesStop) end
@@ -106,7 +107,9 @@ local function addTag(plr, character)
 		makeText(bg, UDim2.fromScale(1, 1), UDim2.fromScale(0, 0), 36).Text = plr.DisplayName
 	end
 
-	bb.Parent = screenGui
+	-- مباشرة في PlayerGui: الـ BillboardGui داخل ScreenGui ما يظهر
+	bb.ResetOnSpawn = false
+	bb.Parent = playerGui
 	tags[plr] = bb
 end
 
@@ -161,13 +164,15 @@ end))
 pcall(function()
 	game:GetService("StarterGui"):SetCore("SendNotification", {
 		Title = "BigNames",
-		Text = "شغّال ✅ النسخة " .. VERSION,
+		Text = "ON - v" .. VERSION,
 		Duration = 4,
 	})
 end)
+print("[BigNames] ready, players: " .. (#Players:GetPlayers() - 1))
 
 ENV.BigNamesStop = function()
 	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	for _, bb in pairs(tags) do pcall(function() bb:Destroy() end) end
 	screenGui:Destroy()
 	ENV.BigNamesStop = nil
 end
