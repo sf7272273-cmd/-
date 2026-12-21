@@ -1,7 +1,8 @@
 --[[
-	ESP Menu v2 — للعبتك في Roblox Studio
+	Admin Panel — لوحة أدمن شاملة للعبتك في Roblox Studio
 	المكان: StarterPlayer > StarterPlayerScripts > LocalScript
-	الاستخدام: رؤية زملاء الفريق / أداة أدمن أو مشاهدة (Spectator)
+	فيها: ESP • أدوات الحركة (سرعة، قفز، طيران، Noclip) • مشاهدة وانتقال
+	تشتغل للأدمن فقط (جدول Admins تحت)
 ]]
 
 local Players = game:GetService("Players")
@@ -26,7 +27,7 @@ local function isAdmin(p)
 end
 
 if not isAdmin(player) then
-	warn(("[ESP Menu] القائمة مخفية: حط UserId حقك (%d) في جدول Admins"):format(player.UserId))
+	warn(("[Admin Panel] اللوحة مخفية: حط UserId حقك (%d) في جدول Admins"):format(player.UserId))
 	return
 end
 
@@ -50,6 +51,16 @@ local Settings = {
 	Color = Color3.fromRGB(88, 101, 242),
 	ToggleKey = Enum.KeyCode.RightShift,
 	ESPKey = Enum.KeyCode.F2, -- تشغيل/إيقاف ESP بسرعة (يشتغل حتى مع Shift Lock)
+
+	-- أدوات الحركة
+	Speed = false,
+	SpeedValue = 50,
+	Jump = false,
+	JumpValue = 100,
+	Fly = false,
+	FlySpeed = 60,
+	FlyKey = Enum.KeyCode.F, -- تشغيل/إيقاف الطيران
+	Noclip = false,
 }
 
 local Theme = {
@@ -397,9 +408,196 @@ end
 Players.PlayerRemoving:Connect(clearEsp)
 
 ------------------------------------------------------------
+-- أدوات الحركة
+------------------------------------------------------------
+local savedSpeed, savedJump = 16, 50
+local noclipOriginal = {} -- [part] = كان CanCollide شغّال
+local flyAttachment, flyVelocity
+
+local function getMine()
+	local char = player.Character
+	return char and char:FindFirstChildOfClass("Humanoid"), char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function stopFly()
+	if flyVelocity then flyVelocity:Destroy() flyVelocity = nil end
+	if flyAttachment then flyAttachment:Destroy() flyAttachment = nil end
+	local hum = getMine()
+	if hum then hum.PlatformStand = false end
+end
+
+local function startFly()
+	local hum, root = getMine()
+	if not (hum and root) then return end
+	stopFly()
+	flyAttachment = create("Attachment", { Name = "AdminFlyAttachment", Parent = root })
+	flyVelocity = create("LinearVelocity", {
+		Name = "AdminFly",
+		Attachment0 = flyAttachment,
+		MaxForce = math.huge,
+		VelocityConstraintMode = Enum.VelocityConstraintMode.Vector,
+		RelativeTo = Enum.ActuatorRelativeTo.World,
+		VectorVelocity = Vector3.zero,
+		Parent = root,
+	})
+end
+
+local function restoreNoclip()
+	for part in pairs(noclipOriginal) do
+		if part.Parent then part.CanCollide = true end
+	end
+	table.clear(noclipOriginal)
+end
+
+local function setSpeed(on)
+	local hum = getMine()
+	if not hum then return end
+	if on then savedSpeed = hum.WalkSpeed else hum.WalkSpeed = savedSpeed end
+end
+
+local function setJump(on)
+	local hum = getMine()
+	if not hum then return end
+	if on then
+		savedJump = hum.JumpPower
+	else
+		hum.JumpPower = savedJump
+	end
+end
+
+local function updateMovement()
+	local hum, root = getMine()
+	if not (hum and root) then return end
+
+	if Settings.Speed then hum.WalkSpeed = Settings.SpeedValue end
+	if Settings.Jump then
+		hum.UseJumpPower = true
+		hum.JumpPower = Settings.JumpValue
+	end
+
+	if Settings.Fly then
+		if not flyVelocity or flyVelocity.Parent ~= root then startFly() end
+		if not flyVelocity then return end
+		hum.PlatformStand = true
+
+		local cf = workspace.CurrentCamera.CFrame
+		local dir = Vector3.zero
+		if not UserInputService:GetFocusedTextBox() then
+			if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += cf.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= cf.LookVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += cf.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= cf.RightVector end
+			if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
+			if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.yAxis end
+		end
+		if dir.Magnitude > 0 then dir = dir.Unit end
+		flyVelocity.VectorVelocity = dir * Settings.FlySpeed
+
+		-- الشخصية تواجه نفس اتجاه الكاميرا
+		local flat = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+		if flat.Magnitude > 0.01 then
+			root.CFrame = CFrame.lookAt(root.Position, root.Position + flat)
+		end
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+end
+
+-- Noclip لازم قبل الفيزياء كل فريم
+RunService.Stepped:Connect(function()
+	if not Settings.Noclip then return end
+	local char = player.Character
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part.CanCollide then
+			noclipOriginal[part] = true
+			part.CanCollide = false
+		end
+	end
+end)
+
+player.CharacterAdded:Connect(function()
+	flyVelocity, flyAttachment = nil, nil -- انحذفت مع الشخصية القديمة
+	table.clear(noclipOriginal)
+end)
+
+------------------------------------------------------------
+-- المشاهدة والانتقال
+------------------------------------------------------------
+local Spectate = { target = nil }
+local onSpectateChanged -- تربطها الواجهة
+
+local function getOthers()
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then table.insert(list, p) end
+	end
+	table.sort(list, function(a, b) return a.DisplayName:lower() < b.DisplayName:lower() end)
+	return list
+end
+
+local function findPlayer(text)
+	text = (text or ""):lower()
+	if text == "" then return nil end
+	for _, p in ipairs(getOthers()) do
+		if p.Name:lower() == text or p.DisplayName:lower() == text then return p end
+	end
+	for _, p in ipairs(getOthers()) do
+		if p.Name:lower():find(text, 1, true) or p.DisplayName:lower():find(text, 1, true) then return p end
+	end
+	return nil
+end
+
+local function humanoidOf(p)
+	local char = p and p.Character
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function startSpectate(p)
+	Spectate.target = p
+	local camera = workspace.CurrentCamera
+	local hum = humanoidOf(p or player)
+	if camera and hum then camera.CameraSubject = hum end
+	if onSpectateChanged then onSpectateChanged() end
+end
+
+local function cycleSpectate(dir)
+	local others = getOthers()
+	if #others == 0 then startSpectate(nil) return end
+	local idx = table.find(others, Spectate.target)
+	if idx then
+		idx = (idx - 1 + dir) % #others + 1
+	else
+		idx = dir == 1 and 1 or #others
+	end
+	startSpectate(others[idx])
+end
+
+local function updateSpectate()
+	local t = Spectate.target
+	if not t then return end
+	local hum = humanoidOf(t)
+	local camera = workspace.CurrentCamera
+	if hum and camera and camera.CameraSubject ~= hum then
+		camera.CameraSubject = hum
+	end
+end
+
+local function teleportTo(p)
+	local _, myRoot = getMine()
+	local theirRoot = p and p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+	if not (myRoot and theirRoot) then return false end
+	myRoot.CFrame = theirRoot.CFrame * CFrame.new(0, 0, 4) -- وراه بأربع خطوات
+	return true
+end
+
+Players.PlayerRemoving:Connect(function(p)
+	if p == Spectate.target then startSpectate(nil) end
+end)
+
+------------------------------------------------------------
 -- النافذة
 ------------------------------------------------------------
-local WIN_W, WIN_H, HEADER_H = 320, 430, 48
+local WIN_W, WIN_H, HEADER_H = 380, 480, 48
 
 local main = create("Frame", {
 	Name = "Main",
@@ -453,7 +651,7 @@ create("Frame", { -- خط الـ Accent تحت الرأس
 })
 
 create("TextLabel", {
-	Text = "ESP Menu",
+	Text = "Admin Panel",
 	FontFace = Fonts.Bold,
 	TextSize = 19,
 	TextColor3 = Theme.Text,
@@ -561,7 +759,7 @@ local function addTab(title, count)
 	local btn = create("TextButton", {
 		Text = title,
 		FontFace = Fonts.Medium,
-		TextSize = 15,
+		TextSize = 14,
 		TextColor3 = Theme.SubText,
 		BackgroundColor3 = Theme.Panel,
 		AutoButtonColor = false,
@@ -848,11 +1046,173 @@ local function makeKeybind(page, text, key)
 	end)
 end
 
+local function makeInput(page, placeholder)
+	return create("TextBox", {
+		Text = "",
+		PlaceholderText = placeholder,
+		ClearTextOnFocus = false,
+		FontFace = Fonts.Medium,
+		TextSize = 15,
+		TextColor3 = Theme.Text,
+		PlaceholderColor3 = Theme.SubText,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		BackgroundColor3 = Theme.Item,
+		Size = UDim2.new(1, 0, 0, 40),
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, {
+		corner(8),
+		stroke(Theme.Stroke, 1),
+		create("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }),
+	})
+end
+
+local function makeInfo(page)
+	return create("TextLabel", {
+		Text = "",
+		FontFace = Fonts.Medium,
+		TextSize = 14,
+		TextColor3 = Theme.SubText,
+		TextWrapped = true,
+		BackgroundColor3 = Theme.Panel,
+		Size = UDim2.new(1, 0, 0, 36),
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, { corner(8) })
+end
+
+local function makeButtonRow(page, defs)
+	local row = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 38),
+		BackgroundTransparency = 1,
+		LayoutOrder = nextOrder(),
+		Parent = page,
+	}, {
+		create("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal,
+			Padding = UDim.new(0, 6),
+			SortOrder = Enum.SortOrder.LayoutOrder,
+		}),
+	})
+
+	local n = #defs
+	for i, def in ipairs(defs) do
+		local base = def.color or Theme.Item
+		local btn = create("TextButton", {
+			Text = def.text,
+			FontFace = Fonts.Bold,
+			TextSize = 14,
+			TextColor3 = Theme.Text,
+			BackgroundColor3 = base,
+			AutoButtonColor = false,
+			Size = UDim2.new(1 / n, -(6 * (n - 1)) / n, 1, 0),
+			LayoutOrder = i,
+			Parent = row,
+		}, { corner(8) })
+		btn.MouseEnter:Connect(function() tween(btn, { BackgroundColor3 = base:Lerp(Color3.new(1, 1, 1), 0.1) }, 0.12) end)
+		btn.MouseLeave:Connect(function() tween(btn, { BackgroundColor3 = base }, 0.12) end)
+		btn.MouseButton1Click:Connect(def.callback)
+	end
+end
+
+local DANGER = Color3.fromRGB(160, 50, 50)
+
 ------------------------------------------------------------
 -- بناء الصفحات
 ------------------------------------------------------------
-local visualsPage = addTab("المرئيات", 2)
-local settingsPage = addTab("الإعدادات", 2)
+local visualsPage = addTab("المرئيات", 4)
+local playerPage = addTab("اللاعب", 4)
+local spectatePage = addTab("المشاهدة", 4)
+local settingsPage = addTab("الإعدادات", 4)
+
+-- ===== صفحة اللاعب =====
+makeSection(playerPage, "السرعة والقفز")
+makeToggle(playerPage, "سرعة مخصصة", "Speed", setSpeed)
+makeSlider(playerPage, "السرعة", "SpeedValue", 16, 200, 1)
+makeToggle(playerPage, "قفز مخصص", "Jump", setJump)
+makeSlider(playerPage, "قوة القفز", "JumpValue", 50, 300, 5)
+
+makeSection(playerPage, "الطيران  (WASD • Space فوق • Ctrl تحت)")
+makeToggle(playerPage, "طيران  (" .. Settings.FlyKey.Name .. ")", "Fly", function(on)
+	if not on then stopFly() end
+end)
+makeSlider(playerPage, "سرعة الطيران", "FlySpeed", 10, 300, 5)
+
+makeSection(playerPage, "أخرى")
+makeToggle(playerPage, "اختراق الجدران (Noclip)", "Noclip", function(on)
+	if not on then restoreNoclip() end
+end)
+
+makeButtonRow(playerPage, {
+	{ text = "إيقاف كل أدوات الحركة", color = DANGER, callback = function()
+		if Settings.Speed then Settings.Speed = false setSpeed(false) end
+		if Settings.Jump then Settings.Jump = false setJump(false) end
+		Settings.Fly = false
+		stopFly()
+		Settings.Noclip = false
+		restoreNoclip()
+		for _, key in ipairs({ "Speed", "Jump", "Fly", "Noclip" }) do
+			if toggleRenderers[key] then toggleRenderers[key]() end
+		end
+	end },
+})
+
+-- ===== صفحة المشاهدة =====
+makeSection(spectatePage, "مشاهدة لاعب")
+local nameBox = makeInput(spectatePage, "اكتب اسم اللاعب...")
+local spectateStatus = makeInfo(spectatePage)
+
+local function flashStatus(msg)
+	spectateStatus.Text = msg
+	spectateStatus.TextColor3 = Color3.fromRGB(235, 90, 90)
+	task.delay(2, function()
+		if onSpectateChanged then onSpectateChanged() end
+	end)
+end
+
+local function spectateByName()
+	local p = findPlayer(nameBox.Text)
+	if p then startSpectate(p) else flashStatus("ما لقيت لاعب بهذا الاسم") end
+end
+
+makeButtonRow(spectatePage, {
+	{ text = "مشاهدة", color = Theme.Accent, callback = spectateByName },
+	{ text = "إيقاف", color = DANGER, callback = function() startSpectate(nil) end },
+})
+makeButtonRow(spectatePage, {
+	{ text = "التالي", callback = function() cycleSpectate(1) end },
+	{ text = "السابق", callback = function() cycleSpectate(-1) end },
+})
+
+makeSection(spectatePage, "انتقال")
+makeButtonRow(spectatePage, {
+	{ text = "انتقل للاعب", color = Theme.Accent, callback = function()
+		local p = Spectate.target or findPlayer(nameBox.Text)
+		if not p then
+			flashStatus("اختر لاعب أول")
+		elseif not teleportTo(p) then
+			flashStatus("ما قدرت أنتقل له")
+		end
+	end },
+})
+
+nameBox.FocusLost:Connect(function(enterPressed)
+	if enterPressed then spectateByName() end
+end)
+
+onSpectateChanged = function()
+	local t = Spectate.target
+	if t then
+		spectateStatus.Text = "تشاهد: " .. t.DisplayName .. " (@" .. t.Name .. ")"
+		spectateStatus.TextColor3 = Theme.Accent
+	else
+		spectateStatus.Text = "ما تشاهد أحد حالياً"
+		spectateStatus.TextColor3 = Theme.SubText
+	end
+end
+onSpectateChanged()
+
+-- ===== صفحة المرئيات =====
 
 makeSection(visualsPage, "عام")
 makeToggle(visualsPage, "تفعيل ESP", "Enabled", function(on)
@@ -946,6 +1306,10 @@ UserInputService.InputBegan:Connect(function(input, processed)
 	if processed or waitingForKey then return end
 	if input.KeyCode == Settings.ESPKey then
 		toggleESP()
+	elseif input.KeyCode == Settings.FlyKey then
+		Settings.Fly = not Settings.Fly
+		if not Settings.Fly then stopFly() end
+		if toggleRenderers.Fly then toggleRenderers.Fly() end
 	end
 end)
 
@@ -998,6 +1362,8 @@ end)
 ------------------------------------------------------------
 RunService.RenderStepped:Connect(function()
 	updateEsp()
+	updateMovement()
+	updateSpectate()
 	renderQuick()
 	if nearestName then
 		footer.Text = string.format("ظاهرين: %d  •  الأقرب: %s (%d m)", visibleCount, nearestName, math.floor(nearestDist))
@@ -1007,9 +1373,10 @@ RunService.RenderStepped:Connect(function()
 end)
 
 -- احتياط: لو سكربت ثاني في لعبتك يقفل الماوس كل فريم، نفكّه بعده طول ما القائمة ظاهرة
-RunService:BindToRenderStep("ESPMenuMouse", Enum.RenderPriority.Camera.Value + 1, function()
+RunService:BindToRenderStep("AdminPanelMouse", Enum.RenderPriority.Camera.Value + 1, function()
 	if main.Visible then
 		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
 		UserInputService.MouseIconEnabled = true
 	end
 end)
+
