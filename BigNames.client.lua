@@ -42,12 +42,14 @@ local Settings = {
 	Tracers = false,
 	TracersFromCenter = false, -- الخطوط تطلع من وسط الشاشة بدل أسفلها
 	Boxes = false,
+	OffscreenArrows = true, -- أسهم على أطراف الشاشة للاعبين اللي برا الشاشة
 	TeamOnly = false,
 	UseTeamColor = false,
 	MaxDistance = 500,
 	FillTransparency = 0.6,
 	Color = Color3.fromRGB(88, 101, 242),
 	ToggleKey = Enum.KeyCode.RightShift,
+	ESPKey = Enum.KeyCode.F2, -- تشغيل/إيقاف ESP بسرعة (يشتغل حتى مع Shift Lock)
 }
 
 local Theme = {
@@ -150,7 +152,7 @@ end
 local function clearEsp(target)
 	local d = espObjects[target]
 	if not d then return end
-	for _, obj in ipairs({ d.highlight, d.billboard, d.tracer, d.box }) do
+	for _, obj in ipairs({ d.highlight, d.billboard, d.tracer, d.box, d.arrow }) do
 		if obj then obj:Destroy() end
 	end
 	espObjects[target] = nil
@@ -234,7 +236,20 @@ local function createEsp(target, character)
 		Parent = tracerLayer,
 	}, { boxStroke })
 
+	local arrow = create("TextLabel", {
+		Text = "▲",
+		FontFace = Fonts.Bold,
+		TextSize = 26,
+		TextStrokeTransparency = 0.3,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Size = UDim2.fromOffset(30, 30),
+		BackgroundTransparency = 1,
+		Visible = false,
+		Parent = tracerLayer,
+	})
+
 	local d = {
+		arrow = arrow,
 		box = box,
 		boxStroke = boxStroke,
 		character = character,
@@ -251,6 +266,7 @@ local function createEsp(target, character)
 end
 
 local visibleCount = 0
+local nearestName, nearestDist = nil, math.huge
 
 local function updateEsp()
 	local camera = workspace.CurrentCamera
@@ -262,6 +278,7 @@ local function updateEsp()
 		and Vector2.new(viewport.X / 2, viewport.Y / 2)
 		or Vector2.new(viewport.X / 2, viewport.Y - 4)
 	visibleCount = 0
+	nearestName, nearestDist = nil, math.huge
 
 	for _, target in ipairs(Players:GetPlayers()) do
 		local character = target.Character
@@ -301,8 +318,20 @@ local function updateEsp()
 		d.nameLabel.Visible = Settings.Names
 		d.nameLabel.Text = target.DisplayName
 		d.nameLabel.TextColor3 = color
-		d.infoLabel.Visible = Settings.Distance
-		d.infoLabel.Text = string.format("%d m", math.floor(dist))
+		local infoParts = {}
+		if Settings.Distance then
+			table.insert(infoParts, string.format("%d m", math.floor(dist)))
+		end
+		if Settings.Health then
+			table.insert(infoParts, string.format("%d HP", math.ceil(humanoid.Health)))
+		end
+		d.infoLabel.Visible = #infoParts > 0
+		d.infoLabel.Text = table.concat(infoParts, "  •  ")
+
+		if dist < nearestDist then
+			nearestDist = dist
+			nearestName = target.DisplayName
+		end
 
 		-- الصحة
 		local hp = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
@@ -326,6 +355,27 @@ local function updateEsp()
 			d.boxStroke.Color = color
 		else
 			d.box.Visible = false
+		end
+
+		-- سهم للاعبين اللي برا الشاشة (أو وراك)
+		local rootPos = camera:WorldToViewportPoint(root.Position)
+		local center = viewport / 2
+		local isOff = rootPos.Z < 0
+			or rootPos.X < 0 or rootPos.X > viewport.X
+			or rootPos.Y < 0 or rootPos.Y > viewport.Y
+		if Settings.OffscreenArrows and isOff then
+			local dir = Vector2.new(rootPos.X, rootPos.Y) - center
+			if rootPos.Z < 0 then dir = -dir end -- وراك: نعكس الاتجاه
+			if dir.Magnitude < 1 then dir = Vector2.new(0, 1) end
+			dir = dir.Unit
+			local radius = math.min(viewport.X, viewport.Y) / 2 - 50
+			local pos = center + dir * radius
+			d.arrow.Visible = true
+			d.arrow.TextColor3 = color
+			d.arrow.Position = UDim2.fromOffset(pos.X, pos.Y)
+			d.arrow.Rotation = math.deg(math.atan2(dir.Y, dir.X)) + 90
+		else
+			d.arrow.Visible = false
 		end
 
 		-- الخطوط (Tracers)
@@ -415,7 +465,7 @@ create("TextLabel", {
 })
 
 create("TextLabel", {
-	Text = "v3.0",
+	Text = "v3.1",
 	FontFace = Fonts.Regular,
 	TextSize = 12,
 	TextColor3 = Theme.SubText,
@@ -783,13 +833,13 @@ local function makeKeybind(page, text, key)
 	}, { corner(6), stroke(Theme.Stroke, 1) })
 
 	btn.MouseButton1Click:Connect(function()
-		waitingForKey = true
+		waitingForKey = key -- نعرف أي زر قاعد ينتظر
 		btn.Text = "..."
 		btn.TextColor3 = Theme.Accent
 	end)
 
 	UserInputService.InputBegan:Connect(function(input)
-		if waitingForKey and input.UserInputType == Enum.UserInputType.Keyboard then
+		if waitingForKey == key and input.UserInputType == Enum.UserInputType.Keyboard then
 			Settings[key] = input.KeyCode
 			btn.Text = input.KeyCode.Name
 			btn.TextColor3 = Theme.Text
@@ -817,6 +867,7 @@ makeToggle(visualsPage, "شريط الصحة", "Health")
 makeToggle(visualsPage, "الصناديق (Box)", "Boxes")
 makeToggle(visualsPage, "الخطوط (Tracers)", "Tracers")
 makeToggle(visualsPage, "الخطوط من وسط الشاشة", "TracersFromCenter")
+makeToggle(visualsPage, "أسهم اللاعبين خارج الشاشة", "OffscreenArrows")
 
 makeSection(settingsPage, "الفلترة")
 makeToggle(settingsPage, "الفريق فقط", "TeamOnly")
@@ -829,6 +880,7 @@ makeSlider(settingsPage, "شفافية التعبئة", "FillTransparency", 0, 1
 
 makeSection(settingsPage, "التحكم")
 makeKeybind(settingsPage, "زر إظهار القائمة", "ToggleKey")
+makeKeybind(settingsPage, "زر تشغيل ESP", "ESPKey")
 
 selectTab(tabs[1])
 
@@ -878,14 +930,23 @@ local function renderQuick()
 end
 renderQuick()
 
-quickBtn.MouseButton1Click:Connect(function()
+local function toggleESP()
 	Settings.Enabled = not Settings.Enabled
 	if not Settings.Enabled then clearAll() end
 	if toggleRenderers.Enabled then toggleRenderers.Enabled() end
 	renderQuick()
 	-- نبضة صغيرة
 	quickBtn.Size = UDim2.fromOffset(58, 58)
-	tween(quickBtn, { Size = UDim2.fromOffset(64, 64) }, 0.25, Enum.EasingStyle.Back)
+	tween(quickBtn, { Size = UDim2.fromOffset(64, 64) }, 0.25)
+end
+
+quickBtn.MouseButton1Click:Connect(toggleESP)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed or waitingForKey then return end
+	if input.KeyCode == Settings.ESPKey then
+		toggleESP()
+	end
 end)
 
 ------------------------------------------------------------
@@ -938,7 +999,11 @@ end)
 RunService.RenderStepped:Connect(function()
 	updateEsp()
 	renderQuick()
-	footer.Text = string.format("ظاهرين: %d  •  إخفاء: %s", visibleCount, Settings.ToggleKey.Name)
+	if nearestName then
+		footer.Text = string.format("ظاهرين: %d  •  الأقرب: %s (%d m)", visibleCount, nearestName, math.floor(nearestDist))
+	else
+		footer.Text = string.format("ظاهرين: %d  •  إخفاء: %s", visibleCount, Settings.ToggleKey.Name)
+	end
 end)
 
 -- احتياط: لو سكربت ثاني في لعبتك يقفل الماوس كل فريم، نفكّه بعده طول ما القائمة ظاهرة
