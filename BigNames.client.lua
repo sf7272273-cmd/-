@@ -1,7 +1,6 @@
 --[[
-	نظام المشاهدة (Spectate) — للعبتك في Roblox Studio
+	نظام المشاهدة (Spectate) v2 — للعبتك في Roblox Studio
 	المكان: StarterPlayer > StarterPlayerScripts > LocalScript
-	زر "مشاهدة" أسفل الشاشة يفتح شريط التحكم.
 ]]
 
 local Players = game:GetService("Players")
@@ -12,31 +11,44 @@ local TweenService = game:GetService("TweenService")
 local player = Players.LocalPlayer
 
 ------------------------------------------------------------
--- الألوان والخط
+-- الإعدادات
 ------------------------------------------------------------
+local Config = {
+	NextKey = Enum.KeyCode.X,       -- اللاعب التالي
+	PrevKey = Enum.KeyCode.Z,       -- اللاعب السابق
+	AutoSpectateOnDeath = false,    -- يفتح المشاهدة تلقائياً لما تموت
+	SkipDeadPlayers = true,         -- التالي/السابق يتخطى الميتين
+}
+
 local Theme = {
 	Bg = Color3.fromRGB(16, 16, 22),
+	Panel = Color3.fromRGB(24, 24, 32),
 	Item = Color3.fromRGB(32, 32, 42),
+	ItemHover = Color3.fromRGB(42, 42, 56),
 	Stroke = Color3.fromRGB(50, 50, 64),
 	Accent = Color3.fromRGB(88, 101, 242),
 	Danger = Color3.fromRGB(170, 50, 50),
 	Text = Color3.fromRGB(235, 235, 245),
 	SubText = Color3.fromRGB(150, 150, 168),
+	Error = Color3.fromRGB(235, 90, 90),
 }
 
 local Fonts = {
+	Regular = Font.fromName("BuilderSans", Enum.FontWeight.Regular),
 	Medium = Font.fromName("BuilderSans", Enum.FontWeight.Medium),
 	Bold = Font.fromName("BuilderSans", Enum.FontWeight.Bold),
 }
 
-local NextKey = Enum.KeyCode.E   -- اللاعب التالي (وقت المشاهدة)
-local PrevKey = Enum.KeyCode.Q   -- اللاعب السابق (وقت المشاهدة)
+local BAR_W, BAR_H = 480, 150
 
 ------------------------------------------------------------
 -- أدوات
 ------------------------------------------------------------
-local function tween(obj, props, t)
-	TweenService:Create(obj, TweenInfo.new(t or 0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+local function tween(obj, props, t, style)
+	local info = TweenInfo.new(t or 0.18, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local tw = TweenService:Create(obj, info, props)
+	tw:Play()
+	return tw
 end
 
 local function create(className, props, children)
@@ -56,12 +68,39 @@ local function corner(r)
 	return create("UICorner", { CornerRadius = UDim.new(0, r or 8) })
 end
 
-local function stroke()
+local function stroke(color)
 	return create("UIStroke", {
-		Color = Theme.Stroke,
+		Color = color or Theme.Stroke,
 		Thickness = 1,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 	})
+end
+
+local function hover(btn, base)
+	btn.MouseEnter:Connect(function()
+		tween(btn, { BackgroundColor3 = base:Lerp(Color3.new(1, 1, 1), 0.1) }, 0.12)
+	end)
+	btn.MouseLeave:Connect(function()
+		tween(btn, { BackgroundColor3 = base }, 0.12)
+	end)
+end
+
+-- صور اللاعبين (مع كاش)
+local thumbCache = {}
+local function setThumbnail(imageLabel, userId)
+	if thumbCache[userId] then
+		imageLabel.Image = thumbCache[userId]
+		return
+	end
+	task.spawn(function()
+		local ok, url = pcall(function()
+			return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+		end)
+		if ok and url then
+			thumbCache[userId] = url
+			if imageLabel.Parent then imageLabel.Image = url end
+		end
+	end)
 end
 
 ------------------------------------------------------------
@@ -70,32 +109,41 @@ end
 local target = nil
 local onChanged -- تربطها الواجهة
 
-local function getOthers()
-	local list = {}
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= player then table.insert(list, p) end
-	end
-	return list
-end
-
 local function getHumanoid(p)
 	local char = p and p.Character
 	return char and char:FindFirstChildOfClass("Humanoid")
 end
 
-local function findPlayer(text)
-	text = string.lower(text or "")
-	if text == "" then return nil end
-	for _, p in ipairs(getOthers()) do -- تطابق كامل
-		if string.lower(p.Name) == text or string.lower(p.DisplayName) == text then
-			return p
-		end
+local function isAlive(p)
+	local hum = getHumanoid(p)
+	return hum ~= nil and hum.Health > 0
+end
+
+local leaving = {} -- لاعبين قاعدين يطلعون من السيرفر
+
+local function getOthers()
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player and not leaving[p] then table.insert(list, p) end
 	end
-	for _, p in ipairs(getOthers()) do -- جزء من الاسم
-		if string.find(string.lower(p.Name), text, 1, true)
-			or string.find(string.lower(p.DisplayName), text, 1, true) then
-			return p
-		end
+	table.sort(list, function(a, b) return a.DisplayName:lower() < b.DisplayName:lower() end)
+	return list
+end
+
+local function matches(p, text)
+	if text == "" then return true end
+	return string.find(p.Name:lower(), text, 1, true) ~= nil
+		or string.find(p.DisplayName:lower(), text, 1, true) ~= nil
+end
+
+local function findPlayer(text)
+	text = (text or ""):lower()
+	if text == "" then return nil end
+	for _, p in ipairs(getOthers()) do
+		if p.Name:lower() == text or p.DisplayName:lower() == text then return p end
+	end
+	for _, p in ipairs(getOthers()) do
+		if matches(p, text) then return p end
 	end
 	return nil
 end
@@ -114,31 +162,28 @@ local function cycle(dir)
 	local others = getOthers()
 	if #others == 0 then
 		setTarget(nil)
-		return
+		return false
 	end
-	local idx = table.find(others, target)
-	if idx then
+	local idx = table.find(others, target) or (dir == 1 and 0 or #others + 1)
+	for _ = 1, #others do
 		idx = (idx - 1 + dir) % #others + 1
-	else
-		idx = dir == 1 and 1 or #others
+		local p = others[idx]
+		if not Config.SkipDeadPlayers or isAlive(p) then
+			setTarget(p)
+			return true
+		end
 	end
-	setTarget(others[idx])
+	setTarget(others[idx]) -- الكل ميت، نشاهد أي واحد
+	return true
 end
 
--- لو اللاعب مات ورجع، الكاميرا تتبع شخصيته الجديدة
-RunService.RenderStepped:Connect(function()
-	if not target then return end
-	local hum = getHumanoid(target)
-	local camera = workspace.CurrentCamera
-	if hum and camera and camera.CameraSubject ~= hum then
-		camera.CameraSubject = hum
-	end
-end)
-
 Players.PlayerRemoving:Connect(function(p)
+	leaving[p] = true
 	if p == target then
-		setTarget(nil)
+		-- ننتقل للاعب اللي بعده، أو نرجع لك لو ما فيه أحد
+		if not cycle(1) then setTarget(nil) end
 	end
+	task.delay(1, function() leaving[p] = nil end)
 end)
 
 ------------------------------------------------------------
@@ -151,29 +196,33 @@ local gui = create("ScreenGui", {
 	Parent = player:WaitForChild("PlayerGui"),
 })
 
+local SHOWN_POS = UDim2.new(0.5, 0, 1, -20)
+local HIDDEN_POS = UDim2.new(0.5, 0, 1, BAR_H + 40)
+
 -- زر الفتح
 local openBtn = create("TextButton", {
-	Text = "مشاهدة",
+	Text = "👁  مشاهدة",
 	FontFace = Fonts.Bold,
 	TextSize = 16,
 	TextColor3 = Color3.new(1, 1, 1),
 	BackgroundColor3 = Theme.Accent,
 	AutoButtonColor = false,
 	AnchorPoint = Vector2.new(0.5, 1),
-	Position = UDim2.new(0.5, 0, 1, -20),
-	Size = UDim2.fromOffset(120, 40),
+	Position = SHOWN_POS,
+	Size = UDim2.fromOffset(130, 42),
 	Parent = gui,
 }, { corner(10) })
+hover(openBtn, Theme.Accent)
 
--- الشريط
+-- الشريط الرئيسي
 local bar = create("Frame", {
 	AnchorPoint = Vector2.new(0.5, 1),
-	Position = UDim2.new(0.5, 0, 1, -20),
-	Size = UDim2.fromOffset(460, 112),
+	Position = HIDDEN_POS,
+	Size = UDim2.fromOffset(BAR_W, BAR_H),
 	BackgroundColor3 = Theme.Bg,
 	Visible = false,
 	Parent = gui,
-}, { corner(12), stroke() })
+}, { corner(14), stroke() })
 
 -- يحرّر الماوس (Shift Lock / منظور أول) وقت فتح الشريط
 create("TextButton", {
@@ -184,40 +233,82 @@ create("TextButton", {
 	Parent = bar,
 })
 
--- السطر الأول: اسم اللي تشاهده
-local status = create("TextLabel", {
-	Text = "",
+-- === السطر الأول: معلومات اللاعب ===
+local avatar = create("ImageLabel", {
+	BackgroundColor3 = Theme.Item,
+	Position = UDim2.new(1, -62, 0, 10),
+	Size = UDim2.fromOffset(50, 50),
+	Image = "",
+	Parent = bar,
+}, { corner(25), stroke(Theme.Accent) })
+
+local nameLabel = create("TextLabel", {
 	FontFace = Fonts.Bold,
-	TextSize = 17,
+	TextSize = 18,
 	TextColor3 = Theme.Text,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	TextTruncate = Enum.TextTruncate.AtEnd,
 	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(12, 6),
-	Size = UDim2.new(1, -24, 0, 26),
+	Position = UDim2.fromOffset(80, 10),
+	Size = UDim2.new(1, -152, 0, 22),
 	Parent = bar,
 })
 
-local function makeButton(text, color, x, w)
-	local base = color or Theme.Item
-	local btn = create("TextButton", {
-		Text = text,
-		FontFace = Fonts.Bold,
-		TextSize = 15,
-		TextColor3 = Theme.Text,
-		BackgroundColor3 = base,
-		AutoButtonColor = false,
-		Position = UDim2.fromOffset(x, 70),
-		Size = UDim2.fromOffset(w, 32),
-		Parent = bar,
-	}, { corner(8) })
-	btn.MouseEnter:Connect(function() tween(btn, { BackgroundColor3 = base:Lerp(Color3.new(1, 1, 1), 0.1) }, 0.12) end)
-	btn.MouseLeave:Connect(function() tween(btn, { BackgroundColor3 = base }, 0.12) end)
-	return btn
-end
+local userLabel = create("TextLabel", {
+	FontFace = Fonts.Regular,
+	TextSize = 13,
+	TextColor3 = Theme.SubText,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(80, 31),
+	Size = UDim2.new(1, -152, 0, 16),
+	Parent = bar,
+})
 
--- السطر الثاني: البحث بالاسم
+local healthBg = create("Frame", {
+	BackgroundColor3 = Theme.Item,
+	BorderSizePixel = 0,
+	Position = UDim2.fromOffset(80, 51),
+	Size = UDim2.new(1, -152, 0, 6),
+	Parent = bar,
+}, { corner(3) })
+
+local healthFill = create("Frame", {
+	AnchorPoint = Vector2.new(1, 0), -- يتعبّى من اليمين
+	Position = UDim2.fromScale(1, 0),
+	Size = UDim2.fromScale(1, 1),
+	BorderSizePixel = 0,
+	BackgroundColor3 = Color3.fromRGB(70, 220, 110),
+	Parent = healthBg,
+}, { corner(3) })
+
+local counter = create("TextLabel", {
+	FontFace = Fonts.Bold,
+	TextSize = 15,
+	TextColor3 = Theme.Accent,
+	BackgroundColor3 = Theme.Panel,
+	Position = UDim2.fromOffset(12, 14),
+	Size = UDim2.fromOffset(58, 30),
+	Parent = bar,
+}, { corner(8) })
+
+-- === السطر الثاني: البحث وقائمة اللاعبين ===
+local listBtn = create("TextButton", {
+	Text = "اللاعبين ▲",
+	FontFace = Fonts.Bold,
+	TextSize = 14,
+	TextColor3 = Theme.Text,
+	BackgroundColor3 = Theme.Item,
+	AutoButtonColor = false,
+	Position = UDim2.fromOffset(12, 70),
+	Size = UDim2.fromOffset(100, 32),
+	Parent = bar,
+}, { corner(8) })
+hover(listBtn, Theme.Item)
+
 local nameBox = create("TextBox", {
 	Text = "",
-	PlaceholderText = "اكتب اسم اللاعب واضغط Enter...",
+	PlaceholderText = "🔍  ابحث عن لاعب...",
 	ClearTextOnFocus = false,
 	FontFace = Fonts.Medium,
 	TextSize = 15,
@@ -225,8 +316,8 @@ local nameBox = create("TextBox", {
 	PlaceholderColor3 = Theme.SubText,
 	TextXAlignment = Enum.TextXAlignment.Right,
 	BackgroundColor3 = Theme.Item,
-	Position = UDim2.fromOffset(102, 34),
-	Size = UDim2.new(1, -114, 0, 30),
+	Position = UDim2.fromOffset(118, 70),
+	Size = UDim2.new(1, -130, 0, 32),
 	Parent = bar,
 }, {
 	corner(8),
@@ -234,45 +325,238 @@ local nameBox = create("TextBox", {
 	create("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }),
 })
 
-local searchBtn = create("TextButton", {
-	Text = "بحث",
-	FontFace = Fonts.Bold,
-	TextSize = 15,
-	TextColor3 = Color3.new(1, 1, 1),
-	BackgroundColor3 = Theme.Accent,
-	AutoButtonColor = false,
-	Position = UDim2.fromOffset(12, 34),
-	Size = UDim2.fromOffset(84, 30),
+-- === السطر الثالث: التحكم ===
+local function makeButton(text, color, x, w)
+	local base = color or Theme.Item
+	local btn = create("TextButton", {
+		Text = text,
+		FontFace = Fonts.Bold,
+		TextSize = 14,
+		TextColor3 = Theme.Text,
+		BackgroundColor3 = base,
+		AutoButtonColor = false,
+		Position = UDim2.fromOffset(x, 108),
+		Size = UDim2.fromOffset(w, 32),
+		Parent = bar,
+	}, { corner(8) })
+	hover(btn, base)
+	return btn
+end
+
+local keyName = function(k) return k.Name end
+local prevBtn = makeButton("◀  السابق (" .. keyName(Config.PrevKey) .. ")", nil, 12, 146)
+local stopBtn = makeButton("✕  إيقاف", Theme.Danger, 167, 146)
+local nextBtn = makeButton("التالي (" .. keyName(Config.NextKey) .. ")  ▶", nil, 322, 146)
+
+-- === قائمة اللاعبين (فوق الشريط) ===
+local LIST_MAX_H = 230
+
+local listPanel = create("Frame", {
+	AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.new(0, 0, 0, -8),
+	Size = UDim2.new(1, 0, 0, 0),
+	BackgroundColor3 = Theme.Bg,
+	ClipsDescendants = true,
+	Visible = false,
 	Parent = bar,
-}, { corner(8) })
+}, { corner(12), stroke() })
 
--- السطر الثالث: التحكم
-local prevBtn = makeButton("◀ السابق (Q)", nil, 12, 140)
-local stopBtn = makeButton("إيقاف", Theme.Danger, 160, 140)
-local nextBtn = makeButton("التالي (E) ▶", nil, 308, 140)
+local listScroll = create("ScrollingFrame", {
+	Position = UDim2.fromOffset(6, 6),
+	Size = UDim2.new(1, -12, 1, -12),
+	BackgroundTransparency = 1,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 3,
+	ScrollBarImageColor3 = Theme.Accent,
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	Parent = listPanel,
+}, {
+	create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }),
+	create("UIPadding", { PaddingRight = UDim.new(0, 4) }),
+})
+
+local emptyLabel = create("TextLabel", {
+	Text = "ما فيه لاعبين",
+	FontFace = Fonts.Medium,
+	TextSize = 14,
+	TextColor3 = Theme.SubText,
+	BackgroundTransparency = 1,
+	Size = UDim2.new(1, 0, 0, 40),
+	Visible = false,
+	Parent = listScroll,
+})
+
+local listOpen = false
+local rows = {}
+
+local function rebuildList()
+	for _, r in ipairs(rows) do r:Destroy() end
+	table.clear(rows)
+
+	local text = nameBox.Text:lower()
+	local count = 0
+	for i, p in ipairs(getOthers()) do
+		if matches(p, text) then
+			count += 1
+			local selected = p == target
+			local base = selected and Theme.Accent or Theme.Item
+			local row = create("TextButton", {
+				Text = "",
+				AutoButtonColor = false,
+				BackgroundColor3 = base,
+				Size = UDim2.new(1, 0, 0, 42),
+				LayoutOrder = i,
+				Parent = listScroll,
+			}, { corner(8) })
+			hover(row, base)
+
+			local img = create("ImageLabel", {
+				BackgroundColor3 = Theme.Panel,
+				Position = UDim2.new(1, -40, 0.5, -16),
+				Size = UDim2.fromOffset(32, 32),
+				Parent = row,
+			}, { corner(16) })
+			setThumbnail(img, p.UserId)
+
+			create("TextLabel", {
+				Text = p.DisplayName .. "  <font color=\"#9696A8\">@" .. p.Name .. "</font>",
+				RichText = true,
+				FontFace = Fonts.Medium,
+				TextSize = 15,
+				TextColor3 = Theme.Text,
+				TextXAlignment = Enum.TextXAlignment.Right,
+				TextTruncate = Enum.TextTruncate.AtEnd,
+				BackgroundTransparency = 1,
+				Position = UDim2.fromOffset(60, 0),
+				Size = UDim2.new(1, -108, 1, 0),
+				Parent = row,
+			})
+
+			-- نقطة: أخضر = عايش، رمادي = ميت
+			create("Frame", {
+				Position = UDim2.new(0, 14, 0.5, -5),
+				Size = UDim2.fromOffset(10, 10),
+				BackgroundColor3 = isAlive(p) and Color3.fromRGB(70, 220, 110) or Theme.SubText,
+				Parent = row,
+			}, { corner(5) })
+
+			row.MouseButton1Click:Connect(function()
+				setTarget(p)
+			end)
+			table.insert(rows, row)
+		end
+	end
+
+	emptyLabel.Visible = count == 0
+	if listOpen then
+		local h = math.min(math.max(count, 1) * 46 + 12, LIST_MAX_H)
+		tween(listPanel, { Size = UDim2.new(1, 0, 0, h) }, 0.2)
+	end
+end
+
+local function setListOpen(open)
+	listOpen = open
+	listBtn.Text = open and "اللاعبين ▼" or "اللاعبين ▲"
+	if open then
+		listPanel.Visible = true
+		rebuildList()
+	else
+		local tw = tween(listPanel, { Size = UDim2.new(1, 0, 0, 0) }, 0.18)
+		tw.Completed:Once(function()
+			if not listOpen then listPanel.Visible = false end
+		end)
+	end
+end
 
 ------------------------------------------------------------
--- ربط الأزرار
+-- تحديث المعلومات
 ------------------------------------------------------------
+local errorUntil = 0
+
 local function showError(msg)
-	status.Text = msg
-	status.TextColor3 = Color3.fromRGB(235, 90, 90)
+	nameLabel.Text = msg
+	nameLabel.TextColor3 = Theme.Error
+	userLabel.Text = ""
+	errorUntil = os.clock() + 2
 	task.delay(2, function()
-		if onChanged then onChanged() end
+		if os.clock() >= errorUntil and onChanged then onChanged() end
 	end)
 end
 
 onChanged = function()
+	local others = getOthers()
+	local idx = target and table.find(others, target)
+	counter.Text = (idx or 0) .. "/" .. #others
+
 	if target then
-		status.Text = "تشاهد: " .. target.DisplayName .. "  (@" .. target.Name .. ")"
-		status.TextColor3 = Theme.Accent
+		nameLabel.Text = target.DisplayName
+		nameLabel.TextColor3 = Theme.Text
+		userLabel.Text = "@" .. target.Name .. (target.Team and ("  •  " .. target.Team.Name) or "")
+		setThumbnail(avatar, target.UserId)
+		healthBg.Visible = true
 	else
-		status.Text = "ما تشاهد أحد"
-		status.TextColor3 = Theme.SubText
+		nameLabel.Text = "ما تشاهد أحد"
+		nameLabel.TextColor3 = Theme.SubText
+		userLabel.Text = "اختر لاعب من القائمة أو اضغط التالي"
+		avatar.Image = ""
+		healthBg.Visible = false
+	end
+
+	if listOpen then rebuildList() end
+end
+
+RunService.RenderStepped:Connect(function()
+	if not target then return end
+
+	-- لو اللاعب مات ورجع، الكاميرا تتبع شخصيته الجديدة
+	local hum = getHumanoid(target)
+	local camera = workspace.CurrentCamera
+	if hum and camera and camera.CameraSubject ~= hum then
+		camera.CameraSubject = hum
+	end
+
+	-- شريط الصحة
+	if hum then
+		local hp = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+		healthFill.Size = UDim2.fromScale(hp, 1)
+		healthFill.BackgroundColor3 = Color3.fromRGB(230, 60, 60):Lerp(Color3.fromRGB(70, 220, 110), hp)
+	end
+end)
+
+Players.PlayerAdded:Connect(function() if onChanged then onChanged() end end)
+Players.PlayerRemoving:Connect(function() task.defer(function() if onChanged then onChanged() end end) end)
+
+------------------------------------------------------------
+-- فتح وإغلاق
+------------------------------------------------------------
+local barOpen = false
+
+local function openBar(open)
+	if barOpen == open then return end
+	barOpen = open
+	if open then
+		openBtn.Visible = false
+		bar.Visible = true
+		tween(bar, { Position = SHOWN_POS }, 0.3, Enum.EasingStyle.Back)
+		if not target then cycle(1) end
+		onChanged()
+	else
+		setListOpen(false)
+		setTarget(nil)
+		local tw = tween(bar, { Position = HIDDEN_POS }, 0.22)
+		tw.Completed:Once(function()
+			if not barOpen then
+				bar.Visible = false
+				openBtn.Visible = true
+			end
+		end)
 	end
 end
-onChanged()
 
+------------------------------------------------------------
+-- ربط الأزرار
+------------------------------------------------------------
 local function searchByName()
 	local p = findPlayer(nameBox.Text)
 	if p then
@@ -282,29 +566,46 @@ local function searchByName()
 	end
 end
 
-local function openBar(open)
-	bar.Visible = open
-	openBtn.Visible = not open
-	if not open then
-		setTarget(nil)
-	end
-end
-
 openBtn.MouseButton1Click:Connect(function() openBar(true) end)
 stopBtn.MouseButton1Click:Connect(function() openBar(false) end)
 prevBtn.MouseButton1Click:Connect(function() cycle(-1) end)
 nextBtn.MouseButton1Click:Connect(function() cycle(1) end)
-searchBtn.MouseButton1Click:Connect(searchByName)
+listBtn.MouseButton1Click:Connect(function() setListOpen(not listOpen) end)
+
 nameBox.FocusLost:Connect(function(enterPressed)
 	if enterPressed then searchByName() end
 end)
 
+-- بحث مباشر: القائمة تتفلتر وأنت تكتب
+nameBox:GetPropertyChangedSignal("Text"):Connect(function()
+	if nameBox.Text ~= "" and not listOpen then
+		setListOpen(true)
+	elseif listOpen then
+		rebuildList()
+	end
+end)
+
 UserInputService.InputBegan:Connect(function(input, processed)
-	if processed or not bar.Visible then return end
-	if input.KeyCode == NextKey then
+	if processed or not barOpen then return end
+	if input.KeyCode == Config.NextKey then
 		cycle(1)
-	elseif input.KeyCode == PrevKey then
+	elseif input.KeyCode == Config.PrevKey then
 		cycle(-1)
 	end
 end)
+
+-- مشاهدة تلقائية عند الموت
+if Config.AutoSpectateOnDeath then
+	local function hookCharacter(char)
+		local hum = char:WaitForChild("Humanoid")
+		hum.Died:Connect(function()
+			openBar(true)
+		end)
+	end
+	if player.Character then task.spawn(hookCharacter, player.Character) end
+	player.CharacterAdded:Connect(function(char)
+		openBar(false) -- لما ترجع تنقفل المشاهدة
+		hookCharacter(char)
+	end)
+end
 
